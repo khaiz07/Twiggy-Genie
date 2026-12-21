@@ -459,6 +459,9 @@ def main(argv: list[str] | None = None) -> int:
     )
     args = parser.parse_args(argv)
 
+    if args.check_db and not args.dry_run:
+        parser.error("--check-db requires --dry-run.")
+
     settings = get_settings()
     dataset_dir = _resolve_dataset_dir(args.dataset_dir or settings.dataset_dir)
 
@@ -486,8 +489,6 @@ def main(argv: list[str] | None = None) -> int:
                     dishes,
                     dry_run=args.dry_run,
                 )
-                if args.dry_run:
-                    session.rollback()
     except SeedValidationError as exc:
         print(f"SEED ABORTED (rolled back): {exc}", file=sys.stderr)
         return 2
