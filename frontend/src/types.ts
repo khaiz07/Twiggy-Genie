@@ -1,0 +1,188 @@
+export type Diet = "veg" | "jain" | "eggetarian" | "nonveg";
+
+export interface UserProfile {
+  id: string;
+  email: string | null;
+  full_name: string;
+  city: string;
+  address: string;
+  lat: number;
+  lng: number;
+  diet: Diet;
+  allergens: string[];
+  default_budget: number | null;
+  profile_version: number;
+  is_eval_user: boolean;
+}
+
+export interface CartRestaurantView {
+  id: string;
+  name: string;
+  city: string;
+  cuisine: string;
+  is_open: boolean;
+  open_hours: string;
+  untrusted_description: string;
+}
+
+export interface CartItemView {
+  dish_id: string;
+  name: string;
+  veg_type: string;
+  jain_friendly: boolean;
+  spice_level: number;
+  allergens: string[];
+  unit_price: number;
+  quantity: number;
+  line_total: number;
+  prep_minutes: number;
+}
+
+export interface CartSafetyIssue {
+  code: string;
+  dish_id?: string | null;
+  dish_name?: string | null;
+  reasons: string[];
+  conflicting_allergens: string[];
+  message: string;
+}
+
+export interface CartResponse {
+  cart_id: string;
+  version: number;
+  restaurant: CartRestaurantView | null;
+  items: CartItemView[];
+  item_count: number;
+  subtotal_amount: number;
+  delivery_fee: number;
+  tax_amount: number;
+  total_amount: number;
+  max_prep_minutes: number | null;
+  distance_km: number | null;
+  estimated_travel_minutes: number | null;
+  estimated_eta_minutes: number | null;
+  eta_unavailable_reason?: string | null;
+  default_budget: number | null;
+  over_budget: boolean;
+  high_value_threshold_inr: number;
+  requires_high_value_confirm: boolean;
+  warnings: string[];
+  has_stale_safety_issues: boolean;
+  safety_issues: CartSafetyIssue[];
+}
+
+export interface OrderPreviewResponse {
+  confirmation_id: string;
+  expires_at: string;
+  cart_version: number;
+  profile_version: number;
+  restaurant: {
+    id: string;
+    name: string;
+    city: string;
+    cuisine: string;
+    is_open: boolean;
+    untrusted_description: string;
+  };
+  address_source: string;
+  delivery_address: string;
+  delivery_lat: number;
+  delivery_lng: number;
+  items: Array<{
+    dish_id: string;
+    dish_name: string;
+    unit_price: number;
+    quantity: number;
+    line_total: number;
+    prep_minutes: number;
+  }>;
+  subtotal_amount: number;
+  delivery_fee: number;
+  tax_amount: number;
+  total_amount: number;
+  prep_minutes: number;
+  travel_minutes: number;
+  eta_minutes: number;
+  default_budget: number | null;
+  over_budget: boolean;
+  high_value_threshold_inr: number;
+  requires_high_value_confirm: boolean;
+  warnings: string[];
+}
+
+export interface OrderStatusEventView {
+  from_status: string | null;
+  to_status: string;
+  occurred_at: string;
+  source: string;
+}
+
+export interface OrderPlacedData {
+  id: string;
+  order_number: string;
+  status: string;
+  restaurant_id: string;
+  restaurant_name: string;
+  delivery_address: string;
+  total_amount: number;
+  eta_minutes: number;
+  placed_at: string;
+}
+
+export interface OrderTrackingData {
+  order_id: string;
+  order_number: string;
+  status: string;
+  restaurant_id: string;
+  restaurant_name: string;
+  delivery_address: string;
+  total_amount: number;
+  eta_minutes: number;
+  elapsed_seconds?: number;
+  estimated_minutes_remaining?: number;
+  cancelled_at?: string | null;
+  cancel_reason?: string | null;
+  timeline: OrderStatusEventView[];
+}
+
+export interface ToolTraceItem {
+  call_id: string;
+  name: string;
+  args: Record<string, unknown>;
+  ok?: boolean;
+  summary?: string;
+  latency_ms?: number;
+  running?: boolean;
+}
+
+export interface ChatSession {
+  id: string;
+  title: string;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface ChatMessage {
+  id: string;
+  role: "user" | "assistant" | "tool";
+  content: string;
+  tool_calls?: ToolTraceItem[] | null;
+  ui_payload?: { type: string; data: unknown } | null;
+  latency_ms?: number | null;
+  created_at: string;
+}
+
+export interface ReconfirmData {
+  confirmation_id: string;
+  total_amount: number;
+  threshold: number;
+  message: string;
+}
+
+export interface UiActionPayload {
+  type: "confirm_order" | "cancel_order" | "track_order";
+  confirmation_id?: string;
+  high_value_confirmed?: boolean;
+  order_id?: string;
+  reason?: string;
+}
