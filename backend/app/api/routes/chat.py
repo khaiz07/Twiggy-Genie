@@ -76,7 +76,7 @@ def get_session_endpoint(
     messages = chat_service.get_session_messages(db, chat.id, limit=100)
     return ChatSessionDetailResponse(
         session=ChatSessionResponse.model_validate(chat),
-        messages=[ChatMessageResponse.model_validate(m) for m in messages],
+        messages=chat_service.build_session_message_responses(db, principal, messages),
     )
 
 

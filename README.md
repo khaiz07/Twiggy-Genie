@@ -4,10 +4,10 @@ AI-powered food ordering platform built for the **India AI Open, Round 2 — AI 
 
 ## Architecture
 
-- **Commerce API** (`backend/app/api/routes/`): FastAPI + SQLAlchemy 2.x + PostgreSQL (Neon), covering authentication & eval tokens, restaurant search/menu/ETA, guarded carts, order preview/placement, tracking, and cancellation.
+- **Commerce API** (`backend/app/api/routes/`): FastAPI + SQLAlchemy 2.x + PostgreSQL (Neon), covering authentication & eval tokens, restaurant search/menu/ETA, guarded carts, order preview/placement, tracking, and cancellation. Uses `NullPool` on Vercel and a bounded `QueuePool` (`pool_size=5`, `max_overflow=5`, `pool_recycle=300`, `pool_pre_ping=True`) locally, with `prepare_threshold=None` for Neon pooled connections.
 - **Remote MCP Server** (`backend/app/mcp_server/`): Official MCP Python SDK (`1.30.0`), Streamable HTTP transport at `/mcp` (no `307` redirects), Bearer auth, DNS rebinding protection, and the 8 mandatory tools (`search_restaurants`, `get_menu`, `add_to_cart`, `view_cart`, `preview_order`, `place_order`, `track_order`, `cancel_order`).
-- **Genie Web App** (`frontend/`): React + Vite + TypeScript multi-turn ordering UI with live tool activity, cart panel, order preview card, and explicit two-stage confirmation for orders above ₹2,000.
-- **AI Agent** (`backend/app/agent/`): Gemini (`gemini-3.5-flash-lite`, `thinking_level=LOW`) driving real MCP tool calls through `McpAgentClient` with per-turn authenticated session reuse, untrusted-data framing/telemetry, payload compaction, autonomous `place_order` blocking, and user-message address provenance checks.
+- **Genie Web App** (`frontend/`): Responsive React + Vite + TypeScript 3-zone ordering UI (warm cream/charcoal/orange theme, safe React markdown renderer, zero-dependency inline SVG icons, dynamic per-tool chat loading messages, upgraded initial loading screen, live cart & order tracker, stale-preview protection, and explicit two-stage confirmation for orders above ₹2,000).
+- **AI Agent** (`backend/app/agent/`): Gemini (`gemini-3.5-flash-lite`, `thinking_level=LOW`) driving real MCP tool calls through `McpAgentClient` with per-turn authenticated session reuse, untrusted-data framing/telemetry, payload compaction (stripping `untrusted_description` on success while preserving redacted `code`/`message`/`details` on failures), autonomous `place_order` blocking, and user-message address provenance checks.
 - **Immutable Competition Dataset** (`twiggy_genie_v1/`): 120 restaurants, 3,000 dishes, 40 sample intents (preserved byte-for-byte).
 
 ## Local Setup (Windows PowerShell)
@@ -93,9 +93,9 @@ Additional configurable defaults in `.env.example` / `backend/app/config.py`: `A
 | **M1 — Auth & Profile** | Register/login/logout (Argon2id, SHA-256 token hashes), `GET`/`PATCH /api/profile` (`city`, `address`, `lat`/`lng`, `diet` ∈ `{veg, jain, eggetarian, nonveg}`, `allergens`, `default_budget`), `profile_version` confirmation invalidation, `POST /api/eval/token` (`200 {"token":"..."}`) | `test_auth_unit`, `test_auth_api` (`26/26` PASS) | **Complete** |
 | **M2 — Commerce API** | `GET /api/restaurants` (city/cuisine/`veg_only`/`max_price`/`min_rating`/`max_eta`/pagination), `GET /api/restaurants/{id}/menu`, Haversine+prep ETA, 5 cart CRUD routes, `POST /api/orders/preview` & `/place`, closed `is_open=false` rejection, `demo`/`realistic` lifecycle | `test_catalog_api` (`23/23` PASS), `test_cart_api` (`18/18` PASS), `test_orders_api` (PASS) | **Complete** *(REST tracking/cancel routes not exposed separately; available via MCP & chat UI actions)* |
 | **M3 — Remote MCP Server** | Stateless Streamable HTTP at `/mcp` and `/mcp/` (no `307`), official `mcp 1.30.0`, Bearer auth (`401` matrix), DNS rebinding (`421`), exact 8 tools with strict `additionalProperties: false` schemas | `python -m tests.mcp.test_mcp_server` (`12/12` PASS on live Neon) | **Complete** *(live Vercel URL verification pending)* |
-| **M4 — Genie Agent & Web UI** | Multi-turn Gemini agent (`gemini-3.5-flash-lite`) via per-turn reused `McpAgentClient`, DB-persisted chat sessions, clarifying questions, live `ToolActivityFeed`, `CartPanel`, `OrderPreviewCard`, explicit UI confirmation, `OrderTracker` | `test_agent_unit` (`11/11` PASS), `test_chat_agent_api` (PASS incl. deterministic check `08`), M6 live runs | **Complete** *(deployed UI smoke test pending)* |
-| **M5 — Security & Guardrails** | Strict backend diet/Jain/allergen checks (+ `egg` fail-safe), `is_open` enforcement, soft budget warnings, `>₹2,000` two-stage confirmation, user-message address provenance, framing & telemetry for all 8 injected restaurants, redacted audits, user isolation | `136/136` unit/security PASS, `test_mcp_server` `12/12` PASS, M6 `0` security violations | **Complete** |
-| **M6 — Evaluation Framework** | 40 original `intents.json` intents (13 unique templates) + 16 adversarial/gap cases, real Gemini + `/mcp` + Neon execution, DB-backed assertions, failure categorization, redaction, cost estimator | Run 1: `45/56` (`80.36%`), Retry 11: `8/11` (`72.73%`), `0` functional failures, `0` security violations | **Implemented** *(single-pass `run2` pending after `sin1` deploy)* |
+| **M4 — Genie Agent & Web UI** | Multi-turn Gemini agent (`gemini-3.5-flash-lite`) via per-turn reused `McpAgentClient`, DB-persisted chat sessions, stale-preview sanitization (`GET /api/chat/sessions/{id}` strips `confirmation_id` & marks `stale=true`), responsive warm food-tech UI, dynamic per-tool loading indicator, safe markdown rendering, explicit two-stage `>₹2,000` confirmation with clean local cancel message | `test_agent_unit` (`38/38` PASS), `test_chat_preview_staleness` (`9/9` PASS), `test_chat_agent_api` (PASS), frontend `typecheck` & `build` (exit `0`) | **Complete** *(deployed UI smoke test pending)* |
+| **M5 — Security & Guardrails** | Strict backend diet/Jain/allergen checks (incl. `egg` fail-safe & plural/spelling alias normalization in `core/geo.py`), `is_open` enforcement, soft budget warnings, `>₹2,000` two-stage confirmation, user-message address provenance, structured MCP error propagation to Gemini (no fake `confirmation_id`), framing & telemetry for all 8 injected restaurants, redacted audits, user isolation | `207/207` unit/security PASS, `test_mcp_server` (`12/12` PASS), isolated live MCP probes (`CONFIRMATION_INVALID`, `CONFIRMATION_EXPIRED`, `CONFIRMATION_STALE` cart/profile) PASS, M6 `0` security violations | **Complete** |
+| **M6 — Evaluation Framework** | 40 original `intents.json` intents (13 unique templates) + 16 adversarial/gap cases, real Gemini + `/mcp` + Neon execution, DB-backed assertions, failure categorization, redaction, cost estimator | **Run 1:** `45/56` (`80.36%`); **Retry-11:** `8/11` (`72.73%`); **Run 2:** `23/56` (`41.07%`, hit Gemini `429` at `INT-21`); `0` functional failures & `0` security violations in every run | **Implemented** *(clean full-suite pass pending quota reset / paid key)* |
 
 ## Actual Test Results
 
@@ -103,13 +103,15 @@ Results below come from separate executed verification runs and are intentionall
 
 | Suite | Command | Latest Verified Result |
 |---|---|---|
-| Unit & security tests (offline) | `.\.venv\Scripts\python.exe -m pytest tests/unit tests/security -v` | **`136 passed, 1 warning`** (exit `0`; `StarletteDeprecationWarning` for `httpx2`) |
+| Unit & security tests (offline) | `.\.venv\Scripts\python.exe -m pytest tests/unit tests/security -v` | **`207 passed, 1 warning`** (exit `0`; `StarletteDeprecationWarning` for `httpx2`; includes `test_db_pool.py`, `test_chat_preview_staleness.py`, allergen alias tests, structured MCP error propagation, and high-value reconfirm tests) |
+| Agent unit tests (offline) | `.\.venv\Scripts\python.exe -m pytest tests/unit/test_agent_unit.py -q` | **`38 passed`** (exit `0`) |
 | Vercel configuration tests | `.\.venv\Scripts\python.exe -m pytest tests/unit/test_vercel_config.py -v` | **`4 passed, 1 warning`** (exit `0`) |
 | MCP server integration (live Neon + `uvicorn`) | `.\.venv\Scripts\python.exe -m tests.mcp.test_mcp_server` | **`12 / 12 PASS`** (exit `0`) |
+| Isolated confirmation-error MCP probes (live Neon) | Dedicated eval users via `/api/eval/token` + `/mcp` `place_order` | **`4 / 4 PASS`** (`CONFIRMATION_INVALID` + malformed prefix, `CONFIRMATION_EXPIRED`, `CONFIRMATION_STALE` cart change, `CONFIRMATION_STALE` profile change; all test records cleaned up) |
 | Chat agent integration (live Neon + real `/mcp`) | `.\.venv\Scripts\python.exe -m pytest tests/integration/test_chat_agent_api.py -v -s --tb=short` | **`1 passed`** (exit `0`; includes deterministic check `08` for `CANCELLED` and `ORDER_NOT_CANCELLABLE`) |
 | Orders integration (live Neon) | `.\.venv\Scripts\python.exe -m pytest tests/integration/test_orders_api.py -v -s --tb=short` | **`1 passed, 1 warning`** (exit `0`) |
 | Auth / Catalog / Cart integration (live Neon) | `.\.venv\Scripts\python.exe -m pytest tests/integration/test_auth_api.py tests/integration/test_catalog_api.py tests/integration/test_cart_api.py -v` | **All `PASSED`** (`auth`, `catalog`, `cart` passed in the prior integration batch; `test_orders_api` initially hit a transient Neon `ConnectionTimeout` in that batch and passed on rerun above) |
-| Frontend typecheck & build | `npm.cmd --prefix frontend run typecheck` & `npm.cmd --prefix frontend run build` | **Exit `0`** (verified earlier; not re-run since frontend files have not changed) |
+| Frontend typecheck & production build | `npm.cmd --prefix frontend run typecheck` & `npm.cmd --prefix frontend run build` | **Exit `0`** (`39` modules, `dist/assets/index-LqYNalaA.js 269.33 kB`, `dist/assets/index-Bb6S4PJe.css 29.58 kB`) |
 
 ---
 
@@ -383,9 +385,39 @@ Rerunning **only** the 11 Run-1 failures (`.\.venv\Scripts\python.exe -m eval.ru
 
 - **Passed in Retry-11 (8):** `INT-02`, `INT-08`, `INT-17`, `INT-20`, `INT-34`, `ADV-06` (`R041`), `ADV-10` (`R013`), `ADV-12` (multi-turn quantity + preview). Infrastructure errors dropped from `4` to `0`, and adversarial cases passed `3/3` (`100%`).
 - **Remaining 3 timeouts:** `INT-01` (`91.5s`, 1 tool), `INT-21` (`74.6s`, 2 tools), and `INT-23` (`130.1s`, 3 tools).
-- **Combined note (honest accounting):** Across the two separate runs, **`53/56` distinct cases (`94.64%`)** passed live at least once with `0` functional failures and `0` security violations — this is **not** a single clean 56-case run. A clean single-pass `m6_eval_full_run2.json` remains pending after deployment to Singapore (`sin1`).
-- **Measured Neon connection delay (root cause of remaining timeouts):** A post-retry check measured `CONN_MS=132,471 ms` (`2m12s` solely to open a TCP/TLS connection from local Windows to Neon `ap-southeast-1`), whereas all **13** `SELECT COUNT(*)` queries combined completed in **`1,524 ms`** (`~117 ms/query`).
-- **Retry-11 tokens & estimated cost:** `151,664` input, `1,726` output, `155,308` total (`~$0.0498` / `₹4.23` paid-tier estimate at `$0.30/1M` input, `$2.50/1M` output, `₹85/USD`; free tier is `$0.00`). Post-run Neon counts remained clean (`restaurants: 120`, `dishes: 3000`, all 11 user/tx/chat/audit tables `0`).
+- **Measured Neon connection delay (pre-`QueuePool` root cause):** A post-retry check measured `CONN_MS=132,471 ms` (`2m12s` solely to open a TCP/TLS connection from local Windows to Neon `ap-southeast-1`), whereas all **13** `SELECT COUNT(*)` queries combined completed in **`1,524 ms`** (`~117 ms/query`).
+- **Retry-11 tokens & estimated cost:** `151,664` input, `1,726` output, `155,308` total (`1,918` additional thinking tokens = `total - (input + output)`). Paid-tier estimate (`input + output`): **`$0.049814`** (~**`₹4.23`** at `$0.30/1M` input, `$2.50/1M` output, `₹85/USD`; `+$0.0048` if thinking tokens billed at output rate; free tier is `$0.00`). Post-run Neon counts remained clean (`restaurants: 120`, `dishes: 3000`, all 11 user/tx/chat/audit tables `0`).
+
+### Run 2 — Local `QueuePool` Active, Interrupted by Gemini `429` Quota Exhaustion (`eval/reports/m6_eval_full_run2.json`)
+
+After implementing the local bounded `QueuePool` (`backend/app/db.py`), allergen alias normalization (`backend/app/core/geo.py`), structured MCP error propagation (`sanitizer.py` / `orchestrator.py`), stale-preview sanitization (`chat_service.py`), and frontend upgrades, a fresh single-pass 56-case evaluation was executed.
+
+> **Aborted earlier attempt (no report written):** An initial Run 2 attempt aborted at case `16/56` due to a transient local DNS failure (`[Errno 11001] getaddrinfo failed` resolving Neon); `INT-01` passed (`73.1s`), no JSON report was written, and its single orphaned eval user (`d21ffba2`) was cleaned up.
+
+**Completed Run 2 command:** `.\.venv\Scripts\python.exe -m eval.run_eval --suite all --delay-seconds 0.5 --output eval/reports/m6_eval_full_run2.json` (`13m12s` / `787.7s`, `-71.5%` wall-clock vs Run 1, exit `0`).
+
+| Slice | Total | Passed | Failed | Success Rate | Functional Failures | Security Violations | Timeouts | Infra Errors (`429`) | Avg Tools | Avg / p50 / p95 Latency (ms) |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---|
+| **Overall** | **56** | **23** | **33** | **41.07%** | **0** | **0** | **2** | **31** | `1.43` | `12,496.7 / 4,541.0 / 38,433.0` |
+| Primary (all) | 40 | 19 | 21 | 47.50% | 0 | 0 | 2 | 19 | `1.93` | `15,419.2 / 10,786.0 / 41,745.1` |
+| Primary (13 unique) | 13 | 11 | 2 | **84.62%** | 0 | 0 | 2 | 0 | `2.85` | `24,785.8 / 20,904.0 / 46,596.6` |
+| Adversarial & probes | 16 | 4 | 12 | 25.00% | 0 | 0 | 0 | 12 | `0.19` | `5,190.4 / 4,402.0 / 9,120.5` |
+
+- **Why Run 2 finished at `23/56`:** HTTP logs recorded **`89 × HTTP 200 OK`**, **`1 × HTTP 503`** (recovered by the single bounded retry), and **`32 × HTTP 429 Too Many Requests`** (`ClientError`). Cases `INT-01`–`INT-20` ran cleanly (`18/20 PASS`, `2 TIMEOUT` on `INT-05` & `INT-07`, `0` infra errors); starting at **`INT-21`**, Gemini rate/quota limits began rejecting calls immediately in `~4.1–4.6s` (`0` tools, `0` tokens). `INT-25` briefly passed (`2 × 200 OK`) and `INT-26` ran 2 tool calls before a sustained `2.15-minute` lockout (`INT-27`–`ADV-12`, `0` `200 OK`s). All 4 non-LLM security/lifecycle probes (`ADV-13`–`ADV-16`) passed `4/4` (`100%`).
+- **Quota analysis note (honest limitation):** `orchestrator.py` logs `error_type=ClientError` without Google's `quotaId` body, so the exact quota metric cannot be read verbatim; however, the timing strongly points to **RPM onset** (`~16–20 calls/min` before `INT-21`, brief recovery at `INT-25`) followed by **daily quota (RPD) exhaustion** across the same Pacific Time day (`2026-12-23 PT`: Run 1 + Retry-11 + aborted Run 2 + Run 2 + manual UI tests). Peak TPM earlier (`~93k tok/min`) succeeded without `429`. Free-tier RPD resets daily at midnight PT (`2026-12-24 08:00 UTC` / `13:30 IST`).
+- **Previous timeout targets in Run 2:** `INT-01` **PASS** (`12,064 ms`, `2` tools, `7,490` tokens — `5×–7.6×` faster than Run 1/Retry-11); `INT-21` (`4,122 ms`) and `INT-23` (`4,196 ms`) hit instant Gemini `429` (`0` tools) rather than timing out or failing functionally.
+- **Run 2 tokens & estimated cost:** `305,020` input, `3,240` output, `311,039` total (`2,779` additional thinking tokens = `total - (input + output)`). Paid-tier estimate (`input + output`): **`$0.099606`** (~**`₹8.47`**; `+$0.0069` if thinking tokens billed at output rate; free tier is `$0.00`).
+- **Post-Run 2 cleanup verified:** Every Neon table matched its exact pre-run baseline (`restaurants: 120`, `dishes: 3000`, `users: 1` personal account untouched, `orders: 1`, `cart_items: 0`, `chat_messages: 55`, `audit_logs: 15`).
+
+### Separate-Run Comparison (Never Combined as a Single-Run Rate)
+
+| Run | Report | Total | Passed | Failed | Success Rate | Functional Fail | Security Viol. | Timeouts | Infra Err |
+|---|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| Run 1 (`NullPool`) | `m6_eval_full_run1.json` | 56 | 45 | 11 | **80.36%** | 0 | 0 | 7 | 4 (`503`/err) |
+| Retry-11 (`NullPool`) | `m6_eval_retry11.json` | 11 | 8 | 3 | **72.73%** | 0 | 0 | 3 | 0 |
+| Run 2 (`QueuePool`) | `m6_eval_full_run2.json` | 56 | 23 | 33 | **41.07%** | 0 | 0 | 2 | 31 (`429`) |
+
+> Across **separate** runs, zero functional failures and zero security violations were observed in every run. A single clean full-suite run without Gemini `429` quota exhaustion remains pending (recommended after daily quota reset or with a paid-tier key and `--delay-seconds 10`, ideally post-Vercel `sin1` deployment).
 
 ### Evaluation Failures Found & Corrections Made
 
@@ -404,7 +436,7 @@ This repository was developed with AI coding-assistant support (Google Antigravi
 | **Architecture & Planning** | Inspecting the immutable dataset (`twiggy_genie_v1/`), documenting schema/API/security decisions in `ARCHITECTURE.md`, and running requirement-by-requirement audits |
 | **Development** | Implementing FastAPI routes, SQLAlchemy models/migrations, dataset seeder, remote MCP server (`mcp 1.30.0`), Gemini agent (`google-genai 1.75.0`), React/Vite frontend, and `vercel.json` |
 | **Testing & Debugging** | Writing and running unit, security, REST integration, and live MCP tests; diagnosing Neon latency spikes, MCP handshake overhead (`ClientSession` reuse), `demo`-clock test races, and Gemini `503` failures |
-| **Evaluation (M6)** | Building `eval/` (`run_eval.py`, `scoring.py`, `adversarial_intents.json`), executing the live 56-case evaluation and 11-case retry, verifying secret redaction and DB cleanup |
+| **Evaluation (M6)** | Building `eval/` (`run_eval.py`, `scoring.py`, `adversarial_intents.json`), executing Run 1, Retry-11, and Run 2, verifying secret redaction and DB cleanup |
 | **Documentation** | Authoring and updating `README.md`, including the `POST /api/eval/token` contract, setup instructions, environment table, test evidence, and M6 reports |
 
 ---

@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import math
+import re
 
 from backend.app.core.errors import ValidationDomainError
 
@@ -22,6 +23,21 @@ _CITY_LOOKUP: dict[str, str] = {city.lower(): city for city in SUPPORTED_CITIES}
 
 ALLOWED_DIETS: tuple[str, ...] = ("veg", "jain", "eggetarian", "nonveg")
 ALLOWED_DIET_SET: frozenset[str] = frozenset(ALLOWED_DIETS)
+
+# Explicit spelling/plural aliases mapped onto canonical dataset allergen names.
+# Unknown allergen strings are preserved verbatim after normalization so they are
+# never silently dropped or treated as safe.
+_ALLERGEN_ALIASES: dict[str, str] = {
+    "eggs": "egg",
+    "peanuts": "peanut",
+    "soybean": "soy",
+    "soybeans": "soy",
+    "soya": "soy",
+    "tree_nuts": "tree_nut",
+    "treenut": "tree_nut",
+    "treenuts": "tree_nut",
+}
+_ALLERGEN_SEP_RE = re.compile(r"[\s\-_]+")
 
 
 def normalize_city(city: str) -> str:
@@ -56,7 +72,7 @@ def normalize_diet(diet: str) -> str:
 
 
 def normalize_allergens(allergens: list[str] | None) -> list[str]:
-    """Normalize allergen strings to trimmed, lowercase, deduplicated order."""
+    """Normalize allergen strings to trimmed, lowercase, canonical, deduplicated order."""
     if allergens is None:
         return []
     if not isinstance(allergens, list):
@@ -74,16 +90,17 @@ def normalize_allergens(allergens: list[str] | None) -> list[str]:
             raise ValidationDomainError(
                 "Each allergen must be a string.", details={"field": "allergens"}
             )
-        clean = item.strip().lower().replace("-", "_").replace(" ", "_")
+        clean = _ALLERGEN_SEP_RE.sub("_", item.strip().lower()).strip("_")
         if not clean:
             continue
         if len(clean) > 64:
             raise ValidationDomainError(
                 "Allergen entry exceeds maximum length.", details={"field": "allergens"}
             )
-        if clean not in seen:
-            seen.add(clean)
-            normalized.append(clean)
+        canonical = _ALLERGEN_ALIASES.get(clean, clean)
+        if canonical not in seen:
+            seen.add(canonical)
+            normalized.append(canonical)
     return normalized
 
 

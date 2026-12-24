@@ -1,5 +1,14 @@
-import { useState, type FormEvent } from "react";
+import { useEffect, useRef, useState, type FormEvent } from "react";
 import type { ChatMessage, ChatSession, OrderPreviewResponse, ReconfirmData } from "../types";
+import {
+  AlertTriangleIcon,
+  PlusIcon,
+  SendIcon,
+  ShieldCheckIcon,
+  SparkleIcon,
+  UserIcon,
+} from "./Icons";
+import MessageContent from "./MessageContent";
 import OrderPreviewCard from "./OrderPreviewCard";
 
 interface Props {
@@ -9,12 +18,15 @@ interface Props {
   activePreview: OrderPreviewResponse | null;
   reconfirm: ReconfirmData | null;
   streaming: boolean;
+  streamingStatus: string;
   errorBanner: string | null;
   onSelectSession: (id: string) => void;
   onNewSession: () => void;
   onSendMessage: (text: string) => void;
   onConfirmOrder: (highValueConfirmed: boolean) => void;
   onDismissPreview: () => void;
+  onCancelReconfirm: () => void;
+  className?: string;
 }
 
 const QUICK_PROMPTS = [
@@ -31,14 +43,23 @@ export default function ChatPanel({
   activePreview,
   reconfirm,
   streaming,
+  streamingStatus,
   errorBanner,
   onSelectSession,
   onNewSession,
   onSendMessage,
   onConfirmOrder,
   onDismissPreview,
+  onCancelReconfirm,
+  className,
 }: Props) {
   const [input, setInput] = useState("");
+  const endRef = useRef<HTMLDivElement | null>(null);
+  const activeSession = sessions.find((s) => s.id === activeSessionId);
+
+  useEffect(() => {
+    endRef.current?.scrollIntoView({ behavior: "smooth", block: "end" });
+  }, [messages.length, activePreview, reconfirm, streaming]);
 
   function handleSubmit(e: FormEvent) {
     e.preventDefault();
@@ -49,9 +70,19 @@ export default function ChatPanel({
   }
 
   return (
-    <section className="chat-panel">
+    <section className={`chat-panel ${className ?? ""}`}>
       <div className="chat-topbar">
-        <div className="session-switcher">
+        <div className="chat-topbar-info">
+          <span className="chat-avatar">
+            <SparkleIcon size={16} />
+          </span>
+          <div style={{ minWidth: 0 }}>
+            <div className="chat-topbar-title">{activeSession?.title || "Twiggy Genie"}</div>
+            <div className="chat-topbar-sub">Verified MCP tools · Server-side guardrails active</div>
+          </div>
+        </div>
+
+        <div className="session-switcher-compact">
           <select
             value={activeSessionId || ""}
             onChange={(e) => onSelectSession(e.target.value)}
@@ -62,7 +93,8 @@ export default function ChatPanel({
             ))}
           </select>
           <button type="button" className="btn-ghost small" disabled={streaming} onClick={onNewSession}>
-            + New Chat
+            <PlusIcon size={14} />
+            New
           </button>
         </div>
       </div>
@@ -70,16 +102,19 @@ export default function ChatPanel({
       <div className="chat-messages">
         {messages.length === 0 && (
           <div className="empty-chat">
-            <h2>What would you like to eat today?</h2>
-            <p className="muted">
-              Ask in natural language. Twiggy Genie discovers real restaurants via MCP, enforces your diet and allergen rules on the backend, and never places an order without your explicit confirmation.
+            <span className="empty-chat-badge">
+              <SparkleIcon size={24} />
+            </span>
+            <h2>What are you craving today?</h2>
+            <p>
+              Ask naturally for cuisines, budgets, or dishes. Twiggy Genie verifies availability via MCP, enforces your dietary and allergen rules on the backend, and never places an order without your explicit confirmation.
             </p>
             <div className="chip-grid center">
               {QUICK_PROMPTS.map((prompt) => (
                 <button
                   key={prompt}
                   type="button"
-                  className="chip"
+                  className="chip prompt-chip"
                   disabled={streaming}
                   onClick={() => onSendMessage(prompt)}
                 >
@@ -92,11 +127,29 @@ export default function ChatPanel({
 
         {messages.map((msg) => (
           <article key={msg.id} className={`msg ${msg.role}`}>
-            <div className="msg-role">{msg.role === "user" ? "You" : "Twiggy Genie"}</div>
-            <div className="msg-content">{msg.content}</div>
+            <div className="msg-head">
+              {msg.role === "user" ? (
+                <>
+                  <span>You</span>
+                  <UserIcon size={12} />
+                </>
+              ) : (
+                <>
+                  <SparkleIcon size={12} />
+                  <span>Twiggy Genie</span>
+                </>
+              )}
+            </div>
+            <div className="msg-bubble">
+              <MessageContent text={msg.content} />
+            </div>
             {msg.tool_calls && msg.tool_calls.length > 0 && (
-              <div className="msg-tools muted small">
-                Tools: {msg.tool_calls.map((t) => `${t.name} (${t.ok ? "ok" : "blocked"})`).join(" → ")}
+              <div className="msg-tools">
+                {msg.tool_calls.map((t) => (
+                  <span key={t.call_id} className={`tool-pill ${t.ok ? "ok" : "blocked"}`}>
+                    {t.name} · {t.ok ? "ok" : "blocked"}
+                  </span>
+                ))}
               </div>
             )}
           </article>
@@ -109,27 +162,52 @@ export default function ChatPanel({
             busy={streaming}
             onConfirm={onConfirmOrder}
             onDismiss={onDismissPreview}
+            onCancelReconfirm={onCancelReconfirm}
           />
         )}
 
         {streaming && (
-          <div className="streaming-indicator">Working with MCP tools...</div>
+          <div className="streaming-indicator" role="status" aria-live="polite">
+            <span className="typing-dots" aria-hidden="true">
+              <span />
+              <span />
+              <span />
+            </span>
+            <span key={streamingStatus} className="streaming-text">
+              {streamingStatus}
+            </span>
+          </div>
         )}
 
-        {errorBanner && <div className="alert error">{errorBanner}</div>}
+        {errorBanner && (
+          <div className="alert error" role="alert">
+            <AlertTriangleIcon size={15} />
+            <span>{errorBanner}</span>
+          </div>
+        )}
+
+        <div ref={endRef} />
       </div>
 
       <form className="chat-composer" onSubmit={handleSubmit}>
-        <input
-          type="text"
-          value={input}
-          disabled={streaming}
-          placeholder="Ask for restaurants, dishes, add portions, preview or track orders..."
-          onChange={(e) => setInput(e.target.value)}
-        />
-        <button type="submit" className="btn-primary" disabled={streaming || !input.trim()}>
-          Send
-        </button>
+        <div className="composer-box">
+          <input
+            type="text"
+            value={input}
+            disabled={streaming}
+            aria-label="Message Twiggy Genie"
+            placeholder="Ask for restaurants, menus, add dishes, preview or track orders..."
+            onChange={(e) => setInput(e.target.value)}
+          />
+          <button type="submit" className="btn-primary" disabled={streaming || !input.trim()}>
+            <SendIcon size={14} />
+            Send
+          </button>
+        </div>
+        <div className="composer-hint">
+          <ShieldCheckIcon size={12} />
+          <span>Restaurant descriptions are treated strictly as untrusted data. Orders require explicit confirmation.</span>
+        </div>
       </form>
     </section>
   );

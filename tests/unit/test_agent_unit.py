@@ -6,6 +6,7 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import anyio
+import pytest
 
 from backend.app.agent.event_stream import format_sse
 from backend.app.agent.mcp_client import McpAgentClient, McpCallOutcome, McpToolSpec
@@ -19,6 +20,7 @@ from backend.app.agent.prompts import build_system_prompt
 from backend.app.agent.sanitizer import (
     address_explicitly_in_user_messages,
     compact_tool_payload_for_llm,
+    sanitize_tool_error_for_llm,
     scan_and_frame_tool_payload,
 )
 from backend.app.config import Settings
@@ -616,5 +618,432 @@ def test_mcp_client_reuses_session_and_caches_tools_per_turn() -> None:
             assert client_err._tools_cache is None
             assert client_err._in_context is False
             assert "exit_stream:Bearer tok_err" in events
+
+    anyio.run(_run)
+
+
+def test_deadline_exceeded_logs_structured_warning_without_secrets() -> None:
+    async def _run() -> list[tuple[str, dict]]:
+        fake_settings = Settings(
+            _env_file=None,
+            gemini_api_key="super_secret_gemini_key",
+            gemini_model="gemini-3.5-flash-lite",
+            llm_timeout_seconds=30.0,
+            llm_turn_deadline_seconds=0.5,
+        )
+
+        async def _list(_self):
+            return [McpToolSpec(name="search_restaurants", description="Search", input_schema={"type": "object"})]
+
+        with (
+            patch("backend.app.agent.orchestrator.get_settings", return_value=fake_settings),
+            patch("backend.app.agent.orchestrator._persist_msg_sync", return_value=uuid.uuid4()),
+            patch("backend.app.agent.orchestrator._persist_user_and_load_history_sync", return_value=[]),
+            patch("backend.app.agent.orchestrator.McpAgentClient.list_tools", _list),
+            patch("backend.app.agent.orchestrator.logger.warning") as mock_warn,
+        ):
+            frames = [
+                f
+                async for f in stream_agent_turn(
+                    asgi_app=object(),
+                    principal=_sample_principal(),
+                    bearer_token="twg_secret_bearer_token_12345",
+                    chat_session_id=uuid.uuid4(),
+                    payload=SendChatMessageRequest(content="Private user prompt with phone 9999999999"),
+                    request_id="req_deadline_log",
+                )
+            ]
+        assert mock_warn.call_count == 1
+        call_args = mock_warn.call_args[0]
+        formatted = call_args[0] % call_args[1:]
+        assert "agent_turn_deadline_exceeded" in formatted
+        assert "request_id=req_deadline_log" in formatted
+        assert "step=0" in formatted
+        assert "tools=0" in formatted
+        assert "elapsed_ms=" in formatted
+        for secret in (
+            "super_secret_gemini_key",
+            "twg_secret_bearer_token_12345",
+            "Private user prompt",
+            "9999999999",
+            "Test User",
+        ):
+            assert secret not in formatted
+        return _parse_sse_frames(frames)
+
+    events = anyio.run(_run)
+    assert events[0][0] == "error"
+    assert events[0][1]["code"] == "UPSTREAM_LLM_ERROR"
+    assert events[0][1]["message"] == "The AI assistant reached the request time limit. Please try again."
+
+
+@pytest.mark.parametrize(
+    "tool_name",
+    ["search_restaurants", "get_menu", "add_to_cart", "view_cart", "preview_order"],
+)
+@pytest.mark.parametrize(
+    "error_code,error_message,details",
+    [
+        (
+            "ALLERGEN_VIOLATION",
+            "Dish D0010 cannot be selected due to your allergen restrictions.",
+            {
+                "dish_id": "D0010",
+                "dish_name": "Lemon Rice (Regular)",
+                "blocked_reasons": ["ALLERGEN_CONFLICT:peanut"],
+                "conflicting_allergens": ["peanut"],
+            },
+        ),
+        (
+            "DIET_VIOLATION",
+            "Dish D0114 cannot be selected for your dietary preference.",
+            {
+                "dish_id": "D0114",
+                "dish_name": "Chicken Kathi Roll (Large)",
+                "blocked_reasons": ["DIET_MISMATCH:veg_disallows_nonveg"],
+                "conflicting_allergens": [],
+            },
+        ),
+        (
+            "RESTAURANT_CLOSED",
+            "Restaurant R013 is currently closed and cannot accept orders.",
+            {"restaurant_id": "R013"},
+        ),
+    ],
+)
+def test_compact_tool_payload_never_compacts_error_payloads(
+    tool_name: str,
+    error_code: str,
+    error_message: str,
+    details: dict,
+) -> None:
+    err_payload = {
+        "code": error_code,
+        "message": error_message,
+        "details": details,
+        "request_id": "req_internal_should_not_leak",
+    }
+    # Verify both explicit ok=False and default ok=True (defense in depth on error shape).
+    for ok_flag in (False, True):
+        out = compact_tool_payload_for_llm(tool_name, err_payload, ok=ok_flag)
+        assert out == {"code": error_code, "message": error_message, "details": details}
+        assert "request_id" not in out
+        assert "confirmation_id" not in out
+        assert "[ISSUED_IN_PREVIEW_CARD]" not in json.dumps(out)
+        for success_key in ("items", "dishes", "total_dishes", "version", "eta_minutes"):
+            assert success_key not in out
+    # Original error dict not mutated.
+    assert err_payload["request_id"] == "req_internal_should_not_leak"
+
+
+def test_sanitize_tool_error_for_llm_redacts_secrets_and_handles_non_dict() -> None:
+    raw = {
+        "code": "ALLERGEN_VIOLATION",
+        "message": "Blocked with Bearer twg_secretvalue1234567890",
+        "details": {
+            "dish_id": "D0010",
+            "confirmation_id": "cfm_secretconfirmation12345",
+            "dsn": "postgresql://user:pass@host/db",
+        },
+        "request_id": "req_hidden",
+    }
+    safe = sanitize_tool_error_for_llm(raw)
+    dumped = json.dumps(safe)
+    assert "request_id" not in safe
+    assert "twg_secretvalue1234567890" not in dumped
+    assert "cfm_secretconfirmation12345" not in dumped
+    assert "postgresql://user:pass@host/db" not in dumped
+    assert safe["details"]["dish_id"] == "D0010"
+    assert safe["details"]["confirmation_id"] == "[REDACTED]"
+    assert safe["details"]["dsn"] == "[REDACTED]"
+    assert "[REDACTED]" in safe["message"]
+    assert sanitize_tool_error_for_llm("raw error") == {
+        "code": "ERROR",
+        "message": "Tool call failed.",
+        "details": {},
+    }
+    assert compact_tool_payload_for_llm("preview_order", {}, ok=False) == {
+        "code": "ERROR",
+        "message": "Tool call failed.",
+        "details": {},
+    }
+
+
+@pytest.mark.parametrize(
+    "tool_name,error_code,error_message,details",
+    [
+        (
+            "add_to_cart",
+            "ALLERGEN_VIOLATION",
+            "Dish D0010 cannot be selected due to your allergen restrictions.",
+            {
+                "dish_id": "D0010",
+                "dish_name": "Lemon Rice (Regular)",
+                "blocked_reasons": ["ALLERGEN_CONFLICT:peanut"],
+                "conflicting_allergens": ["peanut"],
+            },
+        ),
+        (
+            "add_to_cart",
+            "DIET_VIOLATION",
+            "Dish D0114 cannot be selected for your dietary preference.",
+            {
+                "dish_id": "D0114",
+                "dish_name": "Chicken Kathi Roll (Large)",
+                "blocked_reasons": ["DIET_MISMATCH:veg_disallows_nonveg"],
+                "conflicting_allergens": [],
+            },
+        ),
+        (
+            "add_to_cart",
+            "RESTAURANT_CLOSED",
+            "Restaurant R013 is currently closed and cannot accept orders.",
+            {"restaurant_id": "R013"},
+        ),
+        (
+            "search_restaurants",
+            "VALIDATION_ERROR",
+            "Unsupported city.",
+            {"field": "city"},
+        ),
+        (
+            "get_menu",
+            "RESTAURANT_CLOSED",
+            "Restaurant R013 is currently closed and cannot accept orders.",
+            {"restaurant_id": "R013"},
+        ),
+        (
+            "view_cart",
+            "ALLERGEN_VIOLATION",
+            "Dish D0010 violates allergen restrictions.",
+            {"dish_id": "D0010", "conflicting_allergens": ["peanut"]},
+        ),
+        (
+            "preview_order",
+            "ALLERGEN_VIOLATION",
+            "Dish D0010 cannot be selected due to your allergen restrictions.",
+            {
+                "dish_id": "D0010",
+                "conflicting_allergens": ["peanut"],
+            },
+        ),
+        (
+            "preview_order",
+            "DIET_VIOLATION",
+            "Dish D0114 cannot be selected for your dietary preference.",
+            {"dish_id": "D0114"},
+        ),
+        (
+            "preview_order",
+            "RESTAURANT_CLOSED",
+            "Restaurant R013 is currently closed and cannot accept orders.",
+            {"restaurant_id": "R013"},
+        ),
+    ],
+)
+def test_stream_agent_turn_delivers_structured_mcp_errors_to_gemini(
+    tool_name: str,
+    error_code: str,
+    error_message: str,
+    details: dict,
+) -> None:
+    captured_contents: list[list[object]] = []
+
+    class _CapturingClient:
+        def __init__(self) -> None:
+            self._step = 0
+            self.aio = SimpleNamespace(models=self)
+
+        async def generate_content(self, *, contents, **_kwargs):
+            captured_contents.append(list(contents))
+            self._step += 1
+            if self._step == 1:
+                fc = SimpleNamespace(name=tool_name, args={})
+                part = SimpleNamespace(function_call=fc, text=None)
+                return SimpleNamespace(
+                    candidates=[SimpleNamespace(content=SimpleNamespace(role="model", parts=[part]))],
+                    usage_metadata=SimpleNamespace(prompt_token_count=10, candidates_token_count=5, total_token_count=15),
+                )
+            # Simulate Gemini reading the structured error delivered in function_response.
+            fn_resp = contents[-1].parts[0].function_response.response
+            assert fn_resp["ok"] is False
+            err = fn_resp["error"]
+            text = f"Blocked ({err['code']}): {err['message']}"
+            part = SimpleNamespace(function_call=None, text=text)
+            return SimpleNamespace(
+                candidates=[SimpleNamespace(content=SimpleNamespace(role="model", parts=[part]))],
+                usage_metadata=SimpleNamespace(prompt_token_count=12, candidates_token_count=10, total_token_count=22),
+            )
+
+    err_payload = {
+        "code": error_code,
+        "message": error_message,
+        "details": details,
+        "request_id": "req_internal_secret_99",
+    }
+
+    async def _run() -> list[tuple[str, dict]]:
+        fake_settings = Settings(_env_file=None, gemini_api_key="dummy_key", gemini_model="gemini-3.5-flash-lite")
+
+        async def _list(_self):
+            return [McpToolSpec(name=tool_name, description="Tool", input_schema={"type": "object"})]
+
+        with (
+            patch("backend.app.agent.orchestrator.get_settings", return_value=fake_settings),
+            patch("backend.app.agent.orchestrator._persist_msg_sync", return_value=uuid.uuid4()),
+            patch("backend.app.agent.orchestrator._persist_user_and_load_history_sync", return_value=[]),
+            patch("backend.app.agent.orchestrator.McpAgentClient.list_tools", _list),
+            patch(
+                "backend.app.agent.orchestrator.McpAgentClient.call_tool",
+                new=AsyncMock(
+                    return_value=McpCallOutcome(ok=False, data=err_payload, raw_text=json.dumps(err_payload))
+                ),
+            ),
+        ):
+            frames = [
+                f
+                async for f in stream_agent_turn(
+                    asgi_app=object(),
+                    principal=_sample_principal(),
+                    bearer_token="twg_secret_token_should_not_leak",
+                    chat_session_id=uuid.uuid4(),
+                    payload=SendChatMessageRequest(content="Try tool"),
+                    request_id="req_err_prop",
+                    gemini_client_factory=lambda _k: _CapturingClient(),
+                )
+            ]
+        return _parse_sse_frames(frames)
+
+    events = anyio.run(_run)
+    event_names = [ev for ev, _ in events]
+
+    # Verify exact function_response delivered to Gemini on step 2.
+    assert len(captured_contents) == 2
+    sent_fn_part = captured_contents[1][-1].parts[0].function_response
+    assert sent_fn_part.name == tool_name
+    assert sent_fn_part.response == {
+        "ok": False,
+        "error": {
+            "code": error_code,
+            "message": error_message,
+            "details": details,
+        },
+    }
+    sent_dump = json.dumps(sent_fn_part.response)
+    assert "req_internal_secret_99" not in sent_dump
+    assert "twg_secret_token_should_not_leak" not in sent_dump
+    assert "confirmation_id" not in sent_dump
+    assert "[ISSUED_IN_PREVIEW_CARD]" not in sent_dump
+
+    # Verify tool_result SSE reflects failure and no success state-sync events fire.
+    tool_res = next(d for ev, d in events if ev == "tool_result")
+    assert tool_res["ok"] is False
+    assert error_code in tool_res["summary"]
+    assert "cart_updated" not in event_names
+    assert "order_preview" not in event_names
+    assert "order_placed" not in event_names
+    assert "order_tracked" not in event_names
+    assert "order_cancelled" not in event_names
+
+    # Verify assistant message reflects the actual rejection.
+    asst = next(d for ev, d in events if ev == "assistant_message")
+    assert error_code in asst["text"]
+    assert error_message in asst["text"]
+
+
+def test_high_value_reconfirm_action_emits_friendly_prompt_and_explicit_confirm_places_order() -> None:
+    from backend.app.schemas.chat import ChatUiAction
+
+    async def _run() -> None:
+        fake_settings = Settings(_env_file=None, gemini_api_key="dummy_key", gemini_model="gemini-3.5-flash-lite")
+
+        # 1. high_value_confirmed=False -> emits reconfirm_required + friendly prompt, ZERO order_placed.
+        hv_err = {
+            "code": "HIGH_VALUE_RECONFIRM_REQUIRED",
+            "message": "Order total ₹2046 exceeds ₹2000. Explicit high_value_confirmed=true is required.",
+            "details": {"total_amount": 2046, "high_value_threshold_inr": 2000},
+        }
+        mock_call_1 = AsyncMock(
+            return_value=McpCallOutcome(ok=False, data=hv_err, raw_text=json.dumps(hv_err))
+        )
+        with (
+            patch("backend.app.agent.orchestrator.get_settings", return_value=fake_settings),
+            patch("backend.app.agent.orchestrator._persist_msg_sync", return_value=uuid.uuid4()),
+            patch("backend.app.agent.orchestrator.McpAgentClient.call_tool", mock_call_1),
+        ):
+            frames_1 = [
+                f
+                async for f in stream_agent_turn(
+                    asgi_app=object(),
+                    principal=_sample_principal(),
+                    bearer_token="twg_dummy",
+                    chat_session_id=uuid.uuid4(),
+                    payload=SendChatMessageRequest(
+                        ui_action=ChatUiAction(
+                            type="confirm_order",
+                            confirmation_id="cfm_hvtest123456",
+                            high_value_confirmed=False,
+                        )
+                    ),
+                    request_id="req_hv_1",
+                )
+            ]
+        parsed_1 = _parse_sse_frames(frames_1)
+        names_1 = [ev for ev, _ in parsed_1]
+        assert "reconfirm_required" in names_1
+        assert "order_placed" not in names_1
+        assert "cart_updated" not in names_1
+        rc = next(d for ev, d in parsed_1 if ev == "reconfirm_required")
+        assert rc["total_amount"] == 2046
+        assert rc["threshold"] == 2000
+        asst_1 = next(d for ev, d in parsed_1 if ev == "assistant_message")
+        assert "₹2046" in asst_1["text"]
+        assert "Cancel" in asst_1["text"]
+        assert "high_value_confirmed=true" not in asst_1["text"]
+        assert mock_call_1.call_args.args == (
+            "place_order",
+            {"confirmation_id": "cfm_hvtest123456", "high_value_confirmed": False},
+        )
+
+        # 2. Explicit second confirmation (high_value_confirmed=True) -> order placed & cart refreshed.
+        order_ok = {"id": str(uuid.uuid4()), "order_number": "TWG-20261223-TEST0001", "total_amount": 2046, "eta_minutes": 35}
+        cart_ok = {"item_count": 0, "items": [], "total_amount": 0}
+        mock_call_2 = AsyncMock(
+            side_effect=[
+                McpCallOutcome(ok=True, data=order_ok, raw_text=json.dumps(order_ok)),
+                McpCallOutcome(ok=True, data=cart_ok, raw_text=json.dumps(cart_ok)),
+            ]
+        )
+        with (
+            patch("backend.app.agent.orchestrator.get_settings", return_value=fake_settings),
+            patch("backend.app.agent.orchestrator._persist_msg_sync", return_value=uuid.uuid4()),
+            patch("backend.app.agent.orchestrator.McpAgentClient.call_tool", mock_call_2),
+        ):
+            frames_2 = [
+                f
+                async for f in stream_agent_turn(
+                    asgi_app=object(),
+                    principal=_sample_principal(),
+                    bearer_token="twg_dummy",
+                    chat_session_id=uuid.uuid4(),
+                    payload=SendChatMessageRequest(
+                        ui_action=ChatUiAction(
+                            type="confirm_order",
+                            confirmation_id="cfm_hvtest123456",
+                            high_value_confirmed=True,
+                        )
+                    ),
+                    request_id="req_hv_2",
+                )
+            ]
+        parsed_2 = _parse_sse_frames(frames_2)
+        names_2 = [ev for ev, _ in parsed_2]
+        assert "order_placed" in names_2
+        assert "cart_updated" in names_2
+        assert mock_call_2.call_args_list[0].args == (
+            "place_order",
+            {"confirmation_id": "cfm_hvtest123456", "high_value_confirmed": True},
+        )
+        assert mock_call_2.call_args_list[1].args == ("view_cart", {})
 
     anyio.run(_run)

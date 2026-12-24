@@ -1,12 +1,13 @@
 from __future__ import annotations
 
+import os
 from collections.abc import Generator
 from typing import Any
 
 from sqlalchemy import Engine, create_engine, text
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session, sessionmaker
-from sqlalchemy.pool import NullPool
+from sqlalchemy.pool import NullPool, QueuePool
 
 from backend.app.config import get_settings
 
@@ -15,13 +16,26 @@ _runtime_engine_url: str | None = None
 _session_factory: sessionmaker[Session] | None = None
 
 
-def _build_engine(url: str, *, pooled_serverless: bool) -> Engine:
-    """Create a SQLAlchemy 2.x engine configured for Neon PostgreSQL.
+def _is_vercel_serverless() -> bool:
+    """Return True when running inside Vercel's ephemeral serverless environment."""
+    return bool(os.environ.get("VERCEL", "").strip())
 
-    When running on Vercel serverless against Neon's PgBouncer pooler:
-    - NullPool avoids holding idle client connections across ephemeral invocations.
-    - prepare_threshold=None disables psycopg3 server-side prepared statements,
-      which is required for PgBouncer transaction pooling compatibility.
+
+def _build_engine(
+    url: str,
+    *,
+    pooled_serverless: bool,
+    on_vercel: bool | None = None,
+) -> Engine:
+    """Create a synchronous SQLAlchemy 2.x engine configured for Neon PostgreSQL.
+
+    - Always sets `prepare_threshold=None` when `pooled_serverless=True` so psycopg3
+      remains compatible with Neon's PgBouncer transaction pooler.
+    - On Vercel serverless (`VERCEL` env var set), uses `NullPool` to avoid holding
+      idle client pools across ephemeral invocations.
+    - Locally (long-lived uvicorn / eval processes), uses a small bounded `QueuePool`
+      (`pool_size=5`, `max_overflow=5`, `pool_recycle=300`, `pool_pre_ping=True`) to
+      reuse TCP/TLS/auth sessions instead of reconnecting on every request.
     """
     connect_args: dict[str, Any] = {}
     if url.startswith("postgresql+psycopg"):
@@ -35,7 +49,14 @@ def _build_engine(url: str, *, pooled_serverless: bool) -> Engine:
         "future": True,
     }
     if pooled_serverless:
-        kwargs["poolclass"] = NullPool
+        use_null_pool = _is_vercel_serverless() if on_vercel is None else on_vercel
+        if use_null_pool:
+            kwargs["poolclass"] = NullPool
+        else:
+            kwargs["poolclass"] = QueuePool
+            kwargs["pool_size"] = 5
+            kwargs["max_overflow"] = 5
+            kwargs["pool_recycle"] = 300
 
     return create_engine(url, **kwargs)
 

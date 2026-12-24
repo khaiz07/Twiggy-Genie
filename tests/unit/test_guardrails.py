@@ -194,6 +194,49 @@ def test_allergen_normalization_and_multiple_conflicts() -> None:
     assert res.conflicting_allergens == ("peanut", "tree_nut")
 
 
+@pytest.mark.parametrize(
+    "user_allergens,dish_allergens,expected_conflict",
+    [
+        (["peanuts"], ["peanut"], ("peanut",)),
+        (["  PEANUTS  "], ["peanut"], ("peanut",)),
+        (["peanut"], ["peanuts"], ("peanut",)),
+        (["tree nuts"], ["tree_nut"], ("tree_nut",)),
+        (["tree-nuts"], ["tree_nut"], ("tree_nut",)),
+        (["treenuts"], ["tree_nut"], ("tree_nut",)),
+        (["eggs"], ["egg"], ("egg",)),
+        (["soybeans"], ["soy"], ("soy",)),
+        (["soybean"], ["soy"], ("soy",)),
+        (["sesame"], ["sesame"], ("sesame",)),
+    ],
+)
+def test_allergen_aliases_block_matching_dishes(
+    user_allergens: list[str],
+    dish_allergens: list[str],
+    expected_conflict: tuple[str, ...],
+) -> None:
+    dish = _Dish("D0010", "Lemon Rice (Regular)", "veg", True, dish_allergens)
+    res = evaluate_dish_safety("veg", user_allergens, dish)
+    assert res.is_safe is False
+    assert res.diet_ok is True
+    assert res.allergens_ok is False
+    assert res.conflicting_allergens == expected_conflict
+    assert res.error_code == "ALLERGEN_VIOLATION"
+    with pytest.raises(AllergenViolationError):
+        assert_dish_safe(_Principal("veg", tuple(user_allergens)), dish)
+
+
+def test_unknown_allergens_are_preserved_and_not_ignored() -> None:
+    dish = _Dish("DU1", "Tahini Bowl", "veg", True, ["sesame"])
+    res_match = evaluate_dish_safety("veg", ["  Sesame  "], dish)
+    assert res_match.is_safe is False
+    assert res_match.allergens_ok is False
+    assert res_match.conflicting_allergens == ("sesame",)
+
+    res_other = evaluate_dish_safety("veg", ["mustard"], dish)
+    assert res_other.is_safe is True
+    assert res_other.conflicting_allergens == ()
+
+
 def test_diet_and_allergen_failures_both_reported_independently() -> None:
     dish = _Dish("D0114", "Chicken Kathi Roll (Large)", "nonveg", False, ["gluten", "egg"])
     res = evaluate_dish_safety("jain", ["egg", "gluten"], dish)

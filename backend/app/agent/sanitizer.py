@@ -10,7 +10,11 @@ import logging
 import re
 from typing import Any
 
-from backend.app.services.audit_service import AuditSessionFactory, persist_isolated_audit_event
+from backend.app.services.audit_service import (
+    AuditSessionFactory,
+    persist_isolated_audit_event,
+    redact_sensitive_data,
+)
 from backend.app.services.guardrail_service import detect_suspicious_injection
 
 logger = logging.getLogger(__name__)
@@ -99,15 +103,53 @@ def scan_and_frame_tool_payload(
     return framed, detections
 
 
-def compact_tool_payload_for_llm(tool_name: str, payload: Any) -> Any:
+def sanitize_tool_error_for_llm(payload: Any) -> dict[str, Any]:
+    """Return a safe structured error payload for Gemini without internal metadata.
+
+    Preserves `code`, `message`, and redacted `details` while omitting `request_id`
+    and scrubbing credentials, bearer tokens, confirmation IDs, and DSNs. Never mutates
+    the caller's input dictionary.
+    """
+    if not isinstance(payload, dict):
+        return {"code": "ERROR", "message": "Tool call failed.", "details": {}}
+
+    raw_code = payload.get("code")
+    code = (
+        str(redact_sensitive_data(raw_code.strip()))
+        if isinstance(raw_code, str) and raw_code.strip()
+        else "ERROR"
+    )
+    raw_message = payload.get("message")
+    message = (
+        str(redact_sensitive_data(raw_message.strip()))
+        if isinstance(raw_message, str) and raw_message.strip()
+        else "Tool call failed."
+    )
+    raw_details = payload.get("details")
+    safe_details = redact_sensitive_data(raw_details) if isinstance(raw_details, dict) else {}
+    return {
+        "code": code,
+        "message": message,
+        "details": safe_details,
+    }
+
+
+def compact_tool_payload_for_llm(tool_name: str, payload: Any, *, ok: bool = True) -> Any:
     """Reduce non-essential token bloat sent to Gemini while keeping all safety fields.
 
     Must be called AFTER `scan_and_frame_tool_payload()` so injection telemetry always
     scans the full raw `untrusted_description`. Never mutates `payload` or removes
     dish IDs, prices, dietary flags, Jain flags, allergens, availability, ETAs, or warnings.
+
+    Defense in depth: failed tool results (`ok=False`) or error dictionaries carrying
+    `code` and `message` are never compacted into success-shaped skeletons (and failed
+    `preview_order` payloads can never fabricate `confirmation_id`).
     """
     if not isinstance(payload, dict):
-        return payload
+        return sanitize_tool_error_for_llm(payload) if not ok else payload
+
+    if not ok or ("code" in payload and "message" in payload):
+        return sanitize_tool_error_for_llm(payload)
 
     if tool_name == "search_restaurants":
         raw_items = payload.get("items") or []

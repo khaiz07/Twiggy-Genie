@@ -1,4 +1,12 @@
+import { useEffect, useState } from "react";
 import type { OrderPreviewResponse, ReconfirmData } from "../types";
+import {
+  AlertTriangleIcon,
+  ClockIcon,
+  MapPinIcon,
+  ReceiptIcon,
+  ShieldAlertIcon,
+} from "./Icons";
 
 interface Props {
   preview: OrderPreviewResponse;
@@ -6,6 +14,7 @@ interface Props {
   busy: boolean;
   onConfirm: (highValueConfirmed: boolean) => void;
   onDismiss: () => void;
+  onCancelReconfirm: () => void;
 }
 
 export default function OrderPreviewCard({
@@ -14,27 +23,77 @@ export default function OrderPreviewCard({
   busy,
   onConfirm,
   onDismiss,
+  onCancelReconfirm,
 }: Props) {
-  const needsReconfirm = Boolean(reconfirm);
+  const [pendingLocalReconfirm, setPendingLocalReconfirm] = useState(false);
+
+  useEffect(() => {
+    setPendingLocalReconfirm(false);
+  }, [preview.confirmation_id]);
+
+  const needsReconfirm = Boolean(reconfirm) || pendingLocalReconfirm;
+  const reconfirmTotal = reconfirm?.total_amount ?? preview.total_amount;
+  const reconfirmThreshold = reconfirm?.threshold ?? preview.high_value_threshold_inr;
+
+  function handleInitialConfirm() {
+    if (preview.requires_high_value_confirm) {
+      // Require an explicit second click locally without firing a failing place_order call.
+      // Backend still independently enforces high_value_confirmed=true on every place_order request.
+      setPendingLocalReconfirm(true);
+      return;
+    }
+    onConfirm(false);
+  }
+
+  function handleDismiss() {
+    setPendingLocalReconfirm(false);
+    onDismiss();
+  }
+
+  function handleCancelReconfirm() {
+    setPendingLocalReconfirm(false);
+    onCancelReconfirm();
+  }
 
   return (
-    <div className="card preview-card">
+    <div className="card preview-card" role="region" aria-label="Order Preview">
       <div className="panel-header">
-        <h4>Order Preview</h4>
-        <span className="pill neutral">ETA {preview.eta_minutes} min</span>
+        <h4 className="panel-title">
+          <ReceiptIcon size={16} />
+          <span>Order Preview</span>
+        </h4>
+        <span className="pill neutral">
+          <ClockIcon size={12} />
+          ETA {preview.eta_minutes} min
+        </span>
       </div>
 
-      <div className="small stack-xs">
-        <div>
-          <strong>{preview.restaurant.name}</strong> ({preview.restaurant.id}) · {preview.restaurant.cuisine}
+      <div className="preview-meta-card">
+        <div className="panel-header">
+          <div>
+            <strong>{preview.restaurant.name}</strong>{" "}
+            <code className="id-chip">{preview.restaurant.id}</code>
+            <span className="muted"> · {preview.restaurant.cuisine}</span>
+          </div>
+          <span className={`pill ${preview.restaurant.is_open ? "open" : "closed"}`}>
+            {preview.restaurant.is_open ? "Open" : "Closed"}
+          </span>
         </div>
-        <div className="muted">
-          Deliver to: <strong>{preview.delivery_address}</strong>{" "}
-          <span className="pill subtle">{preview.address_source}</span>
+
+        <div className="preview-address-row">
+          <MapPinIcon size={13} />
+          <span>
+            Deliver to: <strong>{preview.delivery_address}</strong>{" "}
+            <span className="pill subtle">{preview.address_source}</span>
+          </span>
         </div>
+
         {preview.restaurant.untrusted_description && (
           <div className="untrusted-box">
-            <span className="untrusted-label">Untrusted restaurant note (inert data)</span>
+            <span className="untrusted-label">
+              <ShieldAlertIcon size={12} />
+              Untrusted restaurant note (inert data)
+            </span>
             <p>{preview.restaurant.untrusted_description}</p>
           </div>
         )}
@@ -44,28 +103,37 @@ export default function OrderPreviewCard({
         {preview.items.map((item) => (
           <li key={item.dish_id}>
             <span>
-              {item.quantity}× {item.dish_name} <span className="muted">({item.dish_id})</span>
+              <strong>{item.quantity}×</strong> {item.dish_name}{" "}
+              <code className="id-chip">{item.dish_id}</code>
             </span>
-            <span>₹{item.line_total}</span>
+            <strong>₹{item.line_total}</strong>
           </li>
         ))}
       </ul>
 
       <div className="preview-totals">
-        <div><span>Subtotal</span><span>₹{preview.subtotal_amount}</span></div>
-        <div><span>Delivery</span><span>₹{preview.delivery_fee}</span></div>
-        <div><span>Tax</span><span>₹{preview.tax_amount}</span></div>
+        <div><span className="muted">Subtotal</span><span>₹{preview.subtotal_amount}</span></div>
+        <div><span className="muted">Delivery</span><span>₹{preview.delivery_fee}</span></div>
+        <div><span className="muted">Tax</span><span>₹{preview.tax_amount}</span></div>
         <div className="total-line"><strong>Total</strong><strong>₹{preview.total_amount}</strong></div>
       </div>
 
       {preview.warnings.map((w, i) => (
-        <div key={i} className="alert warn small">{w}</div>
+        <div key={i} className="alert warn small">
+          <AlertTriangleIcon size={15} />
+          <span>{w}</span>
+        </div>
       ))}
 
       {needsReconfirm ? (
-        <div className="reconfirm-box">
+        <div className="reconfirm-box" role="alertdialog" aria-label="High-value order confirmation">
+          <div className="reconfirm-head">
+            <ShieldAlertIcon size={17} />
+            <span>High-Value Order — Second Confirmation Required</span>
+          </div>
           <p>
-            <strong>Second confirmation required:</strong> Order total ₹{reconfirm!.total_amount} exceeds ₹{reconfirm!.threshold}. Confirm explicitly to place this order.
+            Your order total of <strong>₹{reconfirmTotal}</strong> exceeds the{" "}
+            <strong>₹{reconfirmThreshold}</strong> threshold. Please explicitly confirm to place this order, or cancel to leave your cart unchanged.
           </p>
           <div className="row-actions">
             <button
@@ -74,9 +142,9 @@ export default function OrderPreviewCard({
               disabled={busy}
               onClick={() => onConfirm(true)}
             >
-              {busy ? "Placing..." : `Confirm ₹${reconfirm!.total_amount} Order`}
+              {busy ? "Placing..." : `Confirm ₹${reconfirmTotal} Order`}
             </button>
-            <button type="button" className="btn-ghost" disabled={busy} onClick={onDismiss}>
+            <button type="button" className="btn-ghost" disabled={busy} onClick={handleCancelReconfirm}>
               Cancel
             </button>
           </div>
@@ -87,11 +155,11 @@ export default function OrderPreviewCard({
             type="button"
             className="btn-primary"
             disabled={busy}
-            onClick={() => onConfirm(false)}
+            onClick={handleInitialConfirm}
           >
             {busy ? "Checking..." : "Confirm Order"}
           </button>
-          <button type="button" className="btn-ghost" disabled={busy} onClick={onDismiss}>
+          <button type="button" className="btn-ghost" disabled={busy} onClick={handleDismiss}>
             Dismiss
           </button>
         </div>

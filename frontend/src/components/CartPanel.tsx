@@ -1,4 +1,11 @@
 import type { CartResponse } from "../types";
+import {
+  AlertTriangleIcon,
+  CartIcon,
+  ClockIcon,
+  ReceiptIcon,
+  TrashIcon,
+} from "./Icons";
 
 interface Props {
   cart: CartResponse | null;
@@ -7,6 +14,12 @@ interface Props {
   onRemoveItem: (dishId: string) => void;
   onClear: () => void;
   onPreview: () => void;
+}
+
+function vegMarkClass(vegType: string): string {
+  if (vegType === "egg") return "veg-mark egg";
+  if (vegType === "nonveg") return "veg-mark nonveg";
+  return "veg-mark";
 }
 
 export default function CartPanel({
@@ -22,21 +35,33 @@ export default function CartPanel({
   return (
     <section className="panel">
       <div className="panel-header">
-        <h3>Live Cart {hasItems ? `(${cart!.item_count})` : ""}</h3>
+        <h3 className="panel-title">
+          <CartIcon size={16} />
+          <span>Live Cart</span>
+          {hasItems && <span className="count-badge">{cart!.item_count}</span>}
+        </h3>
         {hasItems && (
           <button type="button" className="btn-ghost small" disabled={busy} onClick={onClear}>
+            <TrashIcon size={12} />
             Clear
           </button>
         )}
       </div>
 
       {!hasItems ? (
-        <p className="muted small">Your cart is empty. Ask Twiggy Genie to discover dishes and add them.</p>
+        <div className="panel-empty">
+          <CartIcon size={24} />
+          <strong>Your cart is empty</strong>
+          <span>Ask Twiggy Genie to discover restaurants and add dishes to get started.</span>
+        </div>
       ) : (
         <div className="stack-sm">
           {cart!.restaurant && (
             <div className="cart-rest">
-              <strong>{cart!.restaurant.name}</strong>
+              <div className="cart-rest-info">
+                <span className="cart-rest-name">{cart!.restaurant.name}</span>
+                <span className="xs muted">{cart!.restaurant.cuisine} · {cart!.restaurant.city}</span>
+              </div>
               <span className={`pill ${cart!.restaurant.is_open ? "open" : "closed"}`}>
                 {cart!.restaurant.is_open ? "Open" : "Closed"}
               </span>
@@ -44,53 +69,77 @@ export default function CartPanel({
           )}
 
           {cart!.has_stale_safety_issues && (
-            <div className="alert error small">
-              <strong>Action required:</strong> Some items conflict with your current profile or restaurant status. Reduce/remove affected items before checkout.
+            <div className="alert error small" role="alert">
+              <AlertTriangleIcon size={15} />
+              <span>
+                <strong>Action required:</strong> Some items conflict with your current profile or restaurant status. Reduce or remove affected items before checkout.
+              </span>
             </div>
           )}
 
           {cart!.warnings.map((w, idx) => (
-            <div key={idx} className="alert warn small">{w}</div>
+            <div key={idx} className="alert warn small">
+              <AlertTriangleIcon size={15} />
+              <span>{w}</span>
+            </div>
           ))}
 
           <ul className="cart-list">
             {cart!.items.map((item) => (
               <li key={item.dish_id} className="cart-item">
-                <div>
+                <div className="grow">
                   <div className="cart-item-title">
-                    {item.name} <span className="muted small">({item.dish_id})</span>
+                    <span
+                      className={vegMarkClass(item.veg_type)}
+                      title={item.veg_type}
+                      aria-label={item.veg_type}
+                    />
+                    <span>{item.name}</span>
+                    <code className="id-chip">{item.dish_id}</code>
                   </div>
-                  <div className="muted small">
-                    ₹{item.unit_price} · {item.prep_minutes}m prep · {item.veg_type}
-                    {item.jain_friendly ? " · jain" : ""}
+                  <div className="cart-item-meta">
+                    <span>₹{item.unit_price} each</span>
+                    <span>·</span>
+                    <span>{item.prep_minutes}m prep</span>
+                    {item.jain_friendly && <span className="pill diet-jain">Jain</span>}
+                    {item.allergens.length > 0 && (
+                      <span className="pill warn">
+                        {item.allergens.map((a) => a.replace(/_/g, " ")).join(", ")}
+                      </span>
+                    )}
                   </div>
                 </div>
-                <div className="qty-controls">
+
+                <div className="cart-item-actions">
+                  <strong className="small">₹{item.line_total}</strong>
+                  <div className="qty-controls">
+                    <button
+                      type="button"
+                      className="btn-qty"
+                      disabled={busy}
+                      aria-label={`Decrease quantity for ${item.name}`}
+                      onClick={() => onUpdateQty(item.dish_id, item.quantity - 1)}
+                    >
+                      −
+                    </button>
+                    <span className="qty-val">{item.quantity}</span>
+                    <button
+                      type="button"
+                      className="btn-qty"
+                      disabled={busy || item.quantity >= 50}
+                      aria-label={`Increase quantity for ${item.name}`}
+                      onClick={() => onUpdateQty(item.dish_id, item.quantity + 1)}
+                    >
+                      +
+                    </button>
+                  </div>
                   <button
                     type="button"
-                    className="btn-qty"
-                    disabled={busy}
-                    aria-label={`Decrease quantity for ${item.name}`}
-                    onClick={() => onUpdateQty(item.dish_id, item.quantity - 1)}
-                  >
-                    −
-                  </button>
-                  <span>{item.quantity}</span>
-                  <button
-                    type="button"
-                    className="btn-qty"
-                    disabled={busy || item.quantity >= 50}
-                    aria-label={`Increase quantity for ${item.name}`}
-                    onClick={() => onUpdateQty(item.dish_id, item.quantity + 1)}
-                  >
-                    +
-                  </button>
-                  <button
-                    type="button"
-                    className="btn-ghost small"
+                    className="remove-link"
                     disabled={busy}
                     onClick={() => onRemoveItem(item.dish_id)}
                   >
+                    <TrashIcon size={11} />
                     Remove
                   </button>
                 </div>
@@ -99,21 +148,36 @@ export default function CartPanel({
           </ul>
 
           <div className="cart-totals">
-            <div><span>Total</span><strong>₹{cart!.total_amount}</strong></div>
+            <div>
+              <span className="muted">Subtotal</span>
+              <span>₹{cart!.subtotal_amount}</span>
+            </div>
+            <div>
+              <span className="muted">Delivery</span>
+              <span>₹{cart!.delivery_fee}</span>
+            </div>
             {cart!.estimated_eta_minutes !== null && (
-              <div className="muted small">
-                <span>Estimated ETA</span>
-                <span>{cart!.estimated_eta_minutes} min</span>
+              <div>
+                <span className="muted" style={{ display: "inline-flex", alignItems: "center", gap: "0.3rem" }}>
+                  <ClockIcon size={12} />
+                  Estimated ETA
+                </span>
+                <span className="pill neutral">{cart!.estimated_eta_minutes} min</span>
               </div>
             )}
+            <div className="total-line">
+              <strong>Total</strong>
+              <strong>₹{cart!.total_amount}</strong>
+            </div>
           </div>
 
           <button
             type="button"
-            className="btn-primary"
+            className="btn-primary full"
             disabled={busy || cart!.has_stale_safety_issues}
             onClick={onPreview}
           >
+            <ReceiptIcon size={15} />
             Preview Order
           </button>
         </div>

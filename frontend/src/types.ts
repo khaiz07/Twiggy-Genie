@@ -108,6 +108,8 @@ export interface OrderPreviewResponse {
   high_value_threshold_inr: number;
   requires_high_value_confirm: boolean;
   warnings: string[];
+  stale?: boolean;
+  stale_reason?: string | null;
 }
 
 export interface OrderStatusEventView {
@@ -173,10 +175,15 @@ export interface ChatMessage {
 }
 
 export interface ReconfirmData {
-  confirmation_id: string;
+  confirmation_id?: string;
   total_amount: number;
   threshold: number;
   message: string;
+  cart_version?: number;
+  profile_version?: number;
+  expires_at?: string;
+  stale?: boolean;
+  stale_reason?: string | null;
 }
 
 export interface UiActionPayload {

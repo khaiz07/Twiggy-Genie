@@ -69,6 +69,41 @@ def test_diet_city_allergen_email_normalization() -> None:
     assert normalize_email("  Alice@Example.COM ") == "alice@example.com"
 
 
+@pytest.mark.parametrize(
+    "raw,expected",
+    [
+        (["peanuts"], ["peanut"]),
+        (["  PEANUTS  "], ["peanut"]),
+        (["peanut", "peanuts", "PeaNut"], ["peanut"]),
+        (["eggs"], ["egg"]),
+        ([" EGGS "], ["egg"]),
+        (["egg", "eggs"], ["egg"]),
+        (["tree nuts"], ["tree_nut"]),
+        (["tree-nuts"], ["tree_nut"]),
+        (["tree   nuts"], ["tree_nut"]),
+        (["tree_nuts"], ["tree_nut"]),
+        (["treenut"], ["tree_nut"]),
+        (["treenuts"], ["tree_nut"]),
+        (["tree nut", "Tree-Nuts", "TREENUTS"], ["tree_nut"]),
+        (["soybeans"], ["soy"]),
+        (["soybean"], ["soy"]),
+        (["soya"], ["soy"]),
+        (["soy", "Soybeans", "SOYA"], ["soy"]),
+        (
+            ["dairy", "egg", "gluten", "peanut", "shellfish", "soy", "tree_nut"],
+            ["dairy", "egg", "gluten", "peanut", "shellfish", "soy", "tree_nut"],
+        ),
+        (["sesame", "  Mustard-Seed  "], ["sesame", "mustard_seed"]),
+        (["---", "___", "  "], []),
+        (None, []),
+    ],
+)
+def test_normalize_allergens_aliases_and_unknowns(
+    raw: list[str] | None, expected: list[str]
+) -> None:
+    assert normalize_allergens(raw) == expected
+
+
 def test_invalid_inputs_rejected() -> None:
     with pytest.raises(ValidationDomainError):
         normalize_diet("vegan")

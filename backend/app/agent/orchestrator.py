@@ -32,6 +32,7 @@ from backend.app.agent.prompts import build_system_prompt
 from backend.app.agent.sanitizer import (
     address_explicitly_in_user_messages,
     compact_tool_payload_for_llm,
+    sanitize_tool_error_for_llm,
     scan_and_frame_tool_payload,
 )
 from backend.app.config import get_settings
@@ -309,26 +310,33 @@ async def _handle_ui_action(
             ui_payload: dict[str, Any] | None = None
             if code == "HIGH_VALUE_RECONFIRM_REQUIRED":
                 details = outcome.data.get("details") or {}
+                total_amt = details.get("total_amount")
+                threshold = details.get("high_value_threshold_inr", 2000)
                 ui_payload = {
                     "type": "reconfirm_required",
                     "data": {
                         "confirmation_id": action.confirmation_id,
-                        "total_amount": details.get("total_amount"),
-                        "threshold": details.get("high_value_threshold_inr", 2000),
+                        "total_amount": total_amt,
+                        "threshold": threshold,
                         "message": message,
                     },
                 }
                 yield format_sse("reconfirm_required", ui_payload["data"])
+                reply_text = (
+                    f"Second confirmation required: your order total (₹{total_amt}) exceeds "
+                    f"₹{threshold}. Please click Confirm to place it, or Cancel to dismiss without ordering."
+                )
             else:
                 yield format_sse("error", {"code": code, "message": message})
-            yield format_sse("assistant_message", {"text": message})
+                reply_text = message
+            yield format_sse("assistant_message", {"text": reply_text})
             latency_ms = int((time.monotonic() - start_ts) * 1000)
             msg_id = await anyio.to_thread.run_sync(
                 lambda: _persist_msg_sync(
                     chat_session_id,
                     principal,
                     role="assistant",
-                    content=message,
+                    content=reply_text,
                     tool_calls=tool_trace,
                     ui_payload=ui_payload,
                     latency_ms=latency_ms,
@@ -560,9 +568,16 @@ async def stream_agent_turn(
         final_text = ""
 
         try:
-            for _step in range(MAX_TOOL_STEPS):
+            for step in range(MAX_TOOL_STEPS):
                 remaining_s = turn_deadline_ts - time.monotonic()
                 if remaining_s <= MIN_REMAINING_DEADLINE_SECONDS:
+                    logger.warning(
+                        "agent_turn_deadline_exceeded request_id=%s step=%d tools=%d elapsed_ms=%d",
+                        request_id,
+                        step,
+                        len(tool_trace),
+                        int((time.monotonic() - start_ts) * 1000),
+                    )
                     raise UpstreamLlmError(
                         "The AI assistant reached the request time limit. Please try again."
                     )
@@ -570,6 +585,13 @@ async def stream_agent_turn(
                 for attempt in range(2):
                     remaining_s = turn_deadline_ts - time.monotonic()
                     if remaining_s <= MIN_REMAINING_DEADLINE_SECONDS:
+                        logger.warning(
+                            "agent_turn_deadline_exceeded request_id=%s step=%d tools=%d elapsed_ms=%d",
+                            request_id,
+                            step,
+                            len(tool_trace),
+                            int((time.monotonic() - start_ts) * 1000),
+                        )
                         raise UpstreamLlmError(
                             "The AI assistant reached the request time limit. Please try again."
                         )
@@ -754,12 +776,18 @@ async def stream_agent_turn(
                             audit_session_factory=get_session_factory,
                         )
                     )
-                    # Send compact safety-preserving payload to Gemini (zero bulk untrusted text bloat).
-                    compact_data = compact_tool_payload_for_llm(tool_name, outcome.data)
+                    if outcome.ok:
+                        # Send compact safety-preserving payload to Gemini (zero bulk untrusted text bloat).
+                        compact_data = compact_tool_payload_for_llm(tool_name, outcome.data, ok=True)
+                        fn_response = {"ok": True, "data": compact_data}
+                    else:
+                        # Preserve structured error details (redacted, without request_id) so Gemini
+                        # accurately explains rejections and never thinks a failed call succeeded.
+                        fn_response = {"ok": False, "error": sanitize_tool_error_for_llm(outcome.data)}
                     fn_response_parts.append(
                         types.Part.from_function_response(
                             name=tool_name,
-                            response={"ok": outcome.ok, "data": compact_data},
+                            response=fn_response,
                         )
                     )
 

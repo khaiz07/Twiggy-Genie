@@ -1,6 +1,7 @@
 import { useState, type FormEvent } from "react";
 import { SUPPORTED_CITIES, api } from "../api/client";
 import type { Diet, UserProfile } from "../types";
+import { AlertTriangleIcon, CheckCircleIcon, CloseIcon, ShieldCheckIcon } from "./Icons";
 
 interface Props {
   profile: UserProfile;
@@ -9,6 +10,10 @@ interface Props {
 }
 
 const KNOWN_ALLERGENS = ["dairy", "egg", "gluten", "peanut", "shellfish", "soy", "tree_nut"];
+
+function formatAllergen(alg: string): string {
+  return alg.replace(/_/g, " ");
+}
 
 export default function ProfileDrawer({ profile, onUpdated, onClose }: Props) {
   const [city, setCity] = useState(profile.city);
@@ -49,59 +54,98 @@ export default function ProfileDrawer({ profile, onUpdated, onClose }: Props) {
   }
 
   return (
-    <div className="drawer-overlay" onClick={onClose}>
+    <div className="drawer-overlay" onClick={onClose} role="dialog" aria-modal="true" aria-label="Profile and Guardrails">
       <aside className="drawer" onClick={(e) => e.stopPropagation()}>
         <div className="drawer-header">
-          <h2>Profile &amp; Guardrails</h2>
-          <button type="button" className="btn-ghost" onClick={onClose}>Close</button>
+          <div>
+            <h2>Profile &amp; Guardrails</h2>
+            <span className="xs muted">Profile version v{profile.profile_version}</span>
+          </div>
+          <button type="button" className="btn-ghost btn-icon" onClick={onClose} aria-label="Close profile drawer">
+            <CloseIcon size={16} />
+          </button>
         </div>
-        <p className="muted small">
-          Changes to diet, allergens, city, or address increment your profile version and automatically invalidate stale order confirmations.
-        </p>
+
+        <div className="drawer-note">
+          <ShieldCheckIcon size={16} />
+          <span>
+            Changes to diet, allergens, city, or address increment your profile version and automatically invalidate stale order confirmations.
+          </span>
+        </div>
+
         <form onSubmit={handleSave} className="stack">
-          <label>
-            City
-            <select value={city} onChange={(e) => setCity(e.target.value)}>
-              {SUPPORTED_CITIES.map((c) => (
-                <option key={c} value={c}>{c}</option>
-              ))}
-            </select>
-          </label>
+          <div className="row-2">
+            <label>
+              City
+              <select value={city} onChange={(e) => setCity(e.target.value)}>
+                {SUPPORTED_CITIES.map((c) => (
+                  <option key={c} value={c}>{c}</option>
+                ))}
+              </select>
+            </label>
+            <label>
+              Diet
+              <select value={diet} onChange={(e) => setDiet(e.target.value as Diet)}>
+                <option value="veg">Veg</option>
+                <option value="jain">Jain</option>
+                <option value="eggetarian">Eggetarian</option>
+                <option value="nonveg">Non-Veg</option>
+              </select>
+            </label>
+          </div>
+
           <label>
             Delivery Address
             <input type="text" required value={address} onChange={(e) => setAddress(e.target.value)} />
           </label>
-          <label>
-            Diet
-            <select value={diet} onChange={(e) => setDiet(e.target.value as Diet)}>
-              <option value="veg">Veg</option>
-              <option value="jain">Jain</option>
-              <option value="eggetarian">Eggetarian</option>
-              <option value="nonveg">Non-Veg</option>
-            </select>
-          </label>
+
           <label>
             Default Budget (₹, soft warning)
             <input type="number" min={1} value={budget} onChange={(e) => setBudget(e.target.value)} placeholder="Optional" />
           </label>
+
           <fieldset className="allergen-group">
-            <legend>Allergens</legend>
+            <legend>
+              <ShieldCheckIcon size={13} />
+              Allergens to strictly block
+            </legend>
             <div className="chip-grid">
-              {KNOWN_ALLERGENS.map((alg) => (
-                <button
-                  key={alg}
-                  type="button"
-                  className={allergens.includes(alg) ? "chip selected" : "chip"}
-                  onClick={() => toggleAllergen(alg)}
-                >
-                  {alg.replace("_", " ")}
-                </button>
-              ))}
+              {KNOWN_ALLERGENS.map((alg) => {
+                const selected = allergens.includes(alg);
+                return (
+                  <button
+                    key={alg}
+                    type="button"
+                    aria-pressed={selected}
+                    className={selected ? "chip selected" : "chip"}
+                    onClick={() => toggleAllergen(alg)}
+                  >
+                    {selected ? `✓ ${formatAllergen(alg)}` : formatAllergen(alg)}
+                  </button>
+                );
+              })}
             </div>
+            <p className={allergens.length > 0 ? "allergen-summary active" : "allergen-summary"}>
+              {allergens.length > 0
+                ? `Blocking (${allergens.length}): ${allergens.map(formatAllergen).join(", ")}`
+                : "No allergens selected — click chips above to block them."}
+            </p>
           </fieldset>
-          {error && <div className="alert error">{error}</div>}
-          {savedMsg && <div className="alert ok">{savedMsg}</div>}
-          <button type="submit" className="btn-primary" disabled={busy}>
+
+          {error && (
+            <div className="alert error">
+              <AlertTriangleIcon size={15} />
+              <span>{error}</span>
+            </div>
+          )}
+          {savedMsg && (
+            <div className="alert ok">
+              <CheckCircleIcon size={15} />
+              <span>{savedMsg}</span>
+            </div>
+          )}
+
+          <button type="submit" className="btn-primary full" disabled={busy}>
             {busy ? "Saving..." : "Save Profile"}
           </button>
         </form>

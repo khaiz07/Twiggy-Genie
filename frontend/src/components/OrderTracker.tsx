@@ -1,4 +1,5 @@
 import type { OrderTrackingData } from "../types";
+import { ClockIcon, MapPinIcon, RefreshIcon, UtensilsIcon } from "./Icons";
 
 const STEPS = ["PLACED", "ACCEPTED", "PREPARING", "OUT_FOR_DELIVERY", "DELIVERED"] as const;
 
@@ -17,29 +18,53 @@ export default function OrderTracker({ order, busy, onRefresh, onCancel }: Props
   return (
     <section className="panel">
       <div className="panel-header">
-        <h3>Order {order.order_number}</h3>
-        <span className={`pill ${isCancelled ? "closed" : "open"}`}>{order.status}</span>
+        <h3 className="panel-title">
+          <UtensilsIcon size={15} />
+          <span className="mono" style={{ fontSize: "0.84rem" }}>{order.order_number}</span>
+        </h3>
+        <span className={`pill ${isCancelled ? "closed" : "open"}`}>
+          {order.status.replace(/_/g, " ")}
+        </span>
       </div>
-      <div className="small stack-xs">
-        <div><strong>{order.restaurant_name}</strong> · ₹{order.total_amount}</div>
-        <div className="muted">Deliver to: {order.delivery_address}</div>
+
+      <div className="preview-meta-card">
+        <div>
+          <strong>{order.restaurant_name}</strong> · <strong>₹{order.total_amount}</strong>
+        </div>
+        <div className="preview-address-row xs muted">
+          <MapPinIcon size={12} />
+          <span>{order.delivery_address}</span>
+        </div>
         {!isCancelled && typeof order.estimated_minutes_remaining === "number" && (
-          <div className="muted">Remaining ETA: {order.estimated_minutes_remaining} min</div>
+          <div style={{ display: "inline-flex", alignItems: "center", gap: "0.3rem" }} className="xs">
+            <ClockIcon size={12} />
+            <span className="pill neutral">Remaining ETA: {order.estimated_minutes_remaining} min</span>
+          </div>
         )}
       </div>
 
       {!isCancelled && (
         <ol className="stepper">
-          {STEPS.map((step, idx) => (
-            <li key={step} className={idx <= currentIdx ? "done" : ""}>
-              {step.replace(/_/g, " ")}
-            </li>
-          ))}
+          {STEPS.map((step, idx) => {
+            const done = idx <= currentIdx;
+            const current = idx === currentIdx;
+            return (
+              <li
+                key={step}
+                className={`${done ? "done" : ""} ${current ? "current" : ""}`.trim()}
+              >
+                <span className="step-dot" aria-hidden="true">
+                  {done ? "✓" : ""}
+                </span>
+                <span>{step.replace(/_/g, " ")}</span>
+              </li>
+            );
+          })}
         </ol>
       )}
 
       {order.cancel_reason && (
-        <p className="muted small">Cancel reason: {order.cancel_reason}</p>
+        <p className="alert error small">Cancel reason: {order.cancel_reason}</p>
       )}
 
       <div className="row-actions">
@@ -49,6 +74,7 @@ export default function OrderTracker({ order, busy, onRefresh, onCancel }: Props
           disabled={busy}
           onClick={() => onRefresh(order.order_id)}
         >
+          <RefreshIcon size={13} />
           Refresh Status
         </button>
         {canCancel && (
