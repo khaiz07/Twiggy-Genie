@@ -18,9 +18,9 @@ import uuid
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
-from sqlalchemy import delete, select, update
+from sqlalchemy import delete, func, select, update
 from sqlalchemy.exc import IntegrityError
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, selectinload
 
 from backend.app.config import get_settings
 from backend.app.core.errors import (
@@ -42,10 +42,14 @@ from backend.app.db import get_session_factory
 from backend.app.models.cart import Cart, CartItem
 from backend.app.models.catalog import Dish, Restaurant
 from backend.app.models.order import Order, OrderConfirmation, OrderItem, OrderStatusEvent
+from backend.app.models.payment import DemoPayment
 from backend.app.models.user import User
 from backend.app.schemas.order import (
     OrderCancelResponse,
+    OrderHistoryItemResponse,
+    OrderHistoryResponse,
     OrderItemResponse,
+    OrderPaymentSummary,
     OrderPreviewItemView,
     OrderPreviewRequest,
     OrderPreviewResponse,
@@ -1190,4 +1194,143 @@ def cancel_order(
         reason=clean_reason,
         refund_amount=int(order.total_amount),
         timeline=timeline,
+    )
+
+
+def list_user_orders(
+    session: Session,
+    principal: Principal,
+    *,
+    status_filter: str | None = None,
+    page: int = 1,
+    page_size: int = 20,
+) -> OrderHistoryResponse:
+    """Return paginated, newest-first order history strictly scoped to the authenticated user."""
+    filters = [Order.user_id == principal.user_id]
+    if status_filter is not None:
+        normalized = status_filter.strip().upper()
+        if normalized and normalized != "ALL":
+            filters.append(Order.status == normalized)
+
+    total = int(
+        session.execute(select(func.count(Order.id)).where(*filters)).scalar_one()
+    )
+    safe_page = max(1, int(page))
+    safe_page_size = max(1, min(50, int(page_size)))
+    total_pages = (total + safe_page_size - 1) // safe_page_size if total > 0 else 0
+    offset = (safe_page - 1) * safe_page_size
+
+    if total == 0 or offset >= total:
+        return OrderHistoryResponse(
+            orders=[],
+            total=total,
+            page=safe_page,
+            page_size=safe_page_size,
+            total_pages=total_pages,
+            has_more=False,
+        )
+
+    rows = (
+        session.execute(
+            select(Order)
+            .where(*filters)
+            .options(selectinload(Order.items))
+            .order_by(Order.placed_at.desc(), Order.id.desc())
+            .offset(offset)
+            .limit(safe_page_size)
+        )
+        .scalars()
+        .all()
+    )
+
+    restaurant_ids = sorted({o.restaurant_id for o in rows})
+    restaurants_map: dict[str, Restaurant] = {}
+    if restaurant_ids:
+        restaurants = (
+            session.execute(select(Restaurant).where(Restaurant.id.in_(restaurant_ids)))
+            .scalars()
+            .all()
+        )
+        restaurants_map = {r.id: r for r in restaurants}
+
+    order_ids = [o.id for o in rows]
+    payments_by_order: dict[uuid.UUID, DemoPayment] = {}
+    if order_ids:
+        payment_rows = (
+            session.execute(
+                select(DemoPayment).where(
+                    DemoPayment.order_id.in_(order_ids),
+                    DemoPayment.user_id == principal.user_id,
+                )
+            )
+            .scalars()
+            .all()
+        )
+        payments_by_order = {
+            pay.order_id: pay for pay in payment_rows if pay.order_id is not None
+        }
+
+    order_views: list[OrderHistoryItemResponse] = []
+    for order in rows:
+        rest = restaurants_map.get(order.restaurant_id)
+        pay = payments_by_order.get(order.id)
+        payment_summary: OrderPaymentSummary | None = None
+        if pay is not None:
+            show_tx_ref = pay.status == "SUCCEEDED" and pay.method != "cod"
+            payment_summary = OrderPaymentSummary(
+                payment_id=pay.id,
+                method=pay.method,
+                provider_label=pay.provider_label,
+                status=pay.status,
+                amount=int(pay.amount),
+                currency=pay.currency,
+                transaction_ref=(pay.transaction_ref if show_tx_ref else None),
+                completed_at=pay.completed_at,
+            )
+        sorted_items = sorted(order.items, key=lambda it: (it.dish_name.lower(), it.dish_id))
+        item_views = [
+            OrderItemResponse(
+                dish_id=it.dish_id,
+                dish_name=it.dish_name,
+                unit_price=int(it.unit_price),
+                quantity=int(it.quantity),
+                line_total=int(it.line_total),
+            )
+            for it in sorted_items
+        ]
+        order_views.append(
+            OrderHistoryItemResponse(
+                id=order.id,
+                order_number=order.order_number,
+                status=order.status,
+                restaurant_id=order.restaurant_id,
+                restaurant_name=rest.name if rest is not None else order.restaurant_id,
+                restaurant_cuisine=rest.cuisine if rest is not None else None,
+                restaurant_city=rest.city if rest is not None else None,
+                address_source=order.address_source,
+                delivery_address=order.delivery_address,
+                items=item_views,
+                item_count=sum(it.quantity for it in item_views),
+                subtotal_amount=int(order.subtotal_amount),
+                delivery_fee=int(order.delivery_fee),
+                tax_amount=int(order.tax_amount),
+                total_amount=int(order.total_amount),
+                prep_minutes=int(order.prep_minutes),
+                travel_minutes=int(order.travel_minutes),
+                eta_minutes=int(order.eta_minutes),
+                placed_at=order.placed_at,
+                cancelled_at=order.cancelled_at,
+                cancel_reason=order.cancel_reason,
+                updated_at=order.updated_at,
+                payment=payment_summary,
+            )
+        )
+
+    return OrderHistoryResponse(
+        orders=order_views,
+        total=total,
+        page=safe_page,
+        page_size=safe_page_size,
+        total_pages=total_pages,
+        has_more=(safe_page * safe_page_size) < total,
     )

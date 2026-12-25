@@ -166,6 +166,8 @@ def compact_tool_payload_for_llm(tool_name: str, payload: Any, *, ok: bool = Tru
                     "is_open": item.get("is_open"),
                     "min_price": item.get("min_price"),
                     "has_veg_dish": item.get("has_veg_dish"),
+                    "min_qualifying_prep_minutes": item.get("min_qualifying_prep_minutes"),
+                    "qualifying_dish_count": item.get("qualifying_dish_count"),
                     "estimated_eta_minutes": item.get("estimated_eta_minutes"),
                 }
             )
@@ -174,6 +176,7 @@ def compact_tool_payload_for_llm(tool_name: str, payload: Any, *, ok: bool = Tru
             "total": payload.get("total"),
             "page": payload.get("page"),
             "total_pages": payload.get("total_pages"),
+            "eta_basis": payload.get("eta_basis"),
             "items": compact_items,
         }
 

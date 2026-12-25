@@ -8,16 +8,22 @@ from backend.app.core.principal import Principal
 from backend.app.db import get_db
 from backend.app.schemas.auth import (
     AuthSessionResponse,
+    ForgotPasswordRequest,
+    ForgotPasswordResponse,
     LoginRequest,
     LogoutResponse,
     ProfileUpdateRequest,
     RegisterRequest,
+    ResetPasswordRequest,
+    ResetPasswordResponse,
     UserProfileResponse,
 )
 from backend.app.services.auth_service import (
     get_user_profile,
     login_user,
     register_user,
+    request_password_reset,
+    reset_password_with_token,
     revoke_token,
     update_user_profile,
 )
@@ -71,6 +77,32 @@ def logout(
 ) -> LogoutResponse:
     revoke_token(db, token_id=principal.token_id, user_id=principal.user_id)
     return LogoutResponse(ok=True)
+
+
+@router.post(
+    "/api/auth/forgot-password",
+    response_model=ForgotPasswordResponse,
+    status_code=status.HTTP_200_OK,
+    summary="Generate a single-use 15-minute demo password reset link (no email sent)",
+)
+def forgot_password(
+    payload: ForgotPasswordRequest,
+    db: Session = Depends(get_db),
+) -> ForgotPasswordResponse:
+    return request_password_reset(db, payload)
+
+
+@router.post(
+    "/api/auth/reset-password",
+    response_model=ResetPasswordResponse,
+    status_code=status.HTTP_200_OK,
+    summary="Reset password using a valid unexpired single-use reset token",
+)
+def reset_password(
+    payload: ResetPasswordRequest,
+    db: Session = Depends(get_db),
+) -> ResetPasswordResponse:
+    return reset_password_with_token(db, payload)
 
 
 @router.get(

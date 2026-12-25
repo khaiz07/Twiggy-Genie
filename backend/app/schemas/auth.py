@@ -267,3 +267,54 @@ class AuthSessionResponse(BaseModel):
 
 class LogoutResponse(BaseModel):
     ok: bool = True
+
+
+class ForgotPasswordRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    email: str
+
+    @field_validator("email", mode="before")
+    @classmethod
+    def _v_email(cls, value: Any) -> str:
+        return _as_value_error(normalize_email, value)
+
+
+class ForgotPasswordResponse(BaseModel):
+    demo_mode: bool = True
+    message: str
+    expires_in_minutes: int
+    expires_at: datetime | None = None
+    reset_token: str | None = None
+    reset_link: str | None = None
+
+
+class ResetPasswordRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    token: str = Field(min_length=1, max_length=256)
+    new_password: str = Field(min_length=8, max_length=128)
+    confirm_password: str = Field(min_length=8, max_length=128)
+
+    @field_validator("token", mode="before")
+    @classmethod
+    def _v_token(cls, value: Any) -> str:
+        if not isinstance(value, str):
+            raise ValueError("Reset token must be a string.")
+        clean = value.strip()
+        if not clean:
+            raise ValueError("Reset token must not be blank.")
+        if not clean.startswith("rst_") or len(clean) <= 4:
+            raise ValueError("Invalid reset token format.")
+        return clean
+
+    @model_validator(mode="after")
+    def _v_passwords_match(self) -> ResetPasswordRequest:
+        if self.new_password != self.confirm_password:
+            raise ValueError("Passwords do not match.")
+        return self
+
+
+class ResetPasswordResponse(BaseModel):
+    ok: bool = True
+    message: str

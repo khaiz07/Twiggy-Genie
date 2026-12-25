@@ -2,7 +2,12 @@ import type {
   CartResponse,
   ChatMessage,
   ChatSession,
+  ConfirmDemoPaymentResponse,
+  DemoPaymentMethod,
+  DemoPaymentRecord,
   Diet,
+  OrderHistoryFilter,
+  OrderHistoryResponse,
   OrderPreviewResponse,
   UiActionPayload,
   UserProfile,
@@ -33,10 +38,12 @@ export function setStoredToken(token: string | null): void {
 export class ApiError extends Error {
   code: string;
   status: number;
-  constructor(status: number, code: string, message: string) {
+  details?: Record<string, unknown>;
+  constructor(status: number, code: string, message: string, details?: Record<string, unknown>) {
     super(message);
     this.status = status;
     this.code = code;
+    this.details = details;
   }
 }
 
@@ -58,14 +65,18 @@ async function apiFetch<T>(
   if (!resp.ok) {
     let code = `HTTP_${resp.status}`;
     let message = `Request failed (${resp.status}).`;
+    let details: Record<string, unknown> | undefined;
     try {
       const body = await resp.json();
       if (body?.error?.code) code = body.error.code;
       if (body?.error?.message) message = body.error.message;
+      if (body?.error?.details && typeof body.error.details === "object") {
+        details = body.error.details as Record<string, unknown>;
+      }
     } catch {
       // keep fallback message
     }
-    throw new ApiError(resp.status, code, message);
+    throw new ApiError(resp.status, code, message, details);
   }
   return (await resp.json()) as T;
 }
@@ -107,6 +118,34 @@ export const api = {
     return apiFetch<{ token: string; user: UserProfile }>(
       "/api/auth/login",
       { method: "POST", body: JSON.stringify({ email, password }) },
+      null
+    );
+  },
+  forgotPassword(email: string) {
+    return apiFetch<{
+      demo_mode: boolean;
+      message: string;
+      expires_in_minutes: number;
+      expires_at: string | null;
+      reset_token: string | null;
+      reset_link: string | null;
+    }>(
+      "/api/auth/forgot-password",
+      { method: "POST", body: JSON.stringify({ email }) },
+      null
+    );
+  },
+  resetPassword(token: string, newPassword: string, confirmPassword: string) {
+    return apiFetch<{ ok: boolean; message: string }>(
+      "/api/auth/reset-password",
+      {
+        method: "POST",
+        body: JSON.stringify({
+          token,
+          new_password: newPassword,
+          confirm_password: confirmPassword,
+        }),
+      },
       null
     );
   },
@@ -158,6 +197,54 @@ export const api = {
   getChatSession(sessionId: string) {
     return apiFetch<{ session: ChatSession; messages: ChatMessage[] }>(
       `/api/chat/sessions/${encodeURIComponent(sessionId)}`
+    );
+  },
+  listOrders(params: { status?: OrderHistoryFilter; page?: number; page_size?: number } = {}) {
+    const qs = new URLSearchParams();
+    if (params.status && params.status !== "ALL") {
+      qs.set("status", params.status);
+    }
+    if (typeof params.page === "number") {
+      qs.set("page", String(params.page));
+    }
+    if (typeof params.page_size === "number") {
+      qs.set("page_size", String(params.page_size));
+    }
+    const query = qs.toString();
+    return apiFetch<OrderHistoryResponse>(`/api/orders${query ? `?${query}` : ""}`);
+  },
+  initiateDemoPayment(payload: {
+    confirmation_id: string;
+    method: DemoPaymentMethod;
+    provider_label: string;
+    high_value_confirmed: boolean;
+  }) {
+    return apiFetch<DemoPaymentRecord>("/api/payments/demo/initiate", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    });
+  },
+  confirmDemoPayment(
+    paymentId: string,
+    payload: { confirmation_id: string; simulate_failure?: boolean }
+  ) {
+    return apiFetch<ConfirmDemoPaymentResponse>(
+      `/api/payments/demo/${encodeURIComponent(paymentId)}/confirm`,
+      {
+        method: "POST",
+        body: JSON.stringify(payload),
+      }
+    );
+  },
+  cancelDemoPayment(paymentId: string) {
+    return apiFetch<DemoPaymentRecord>(
+      `/api/payments/demo/${encodeURIComponent(paymentId)}/cancel`,
+      { method: "POST" }
+    );
+  },
+  getDemoPayment(paymentId: string) {
+    return apiFetch<DemoPaymentRecord>(
+      `/api/payments/demo/${encodeURIComponent(paymentId)}`
     );
   },
 };

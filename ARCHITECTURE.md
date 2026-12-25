@@ -5,7 +5,7 @@
 **Epistemic Labels Used Throughout:**
 - **[FACT]** — Verified directly from inspecting the dataset files or official platform documentation.
 - **[IMPLEMENTED]** — Implemented in the repository and verified via local tests/live Neon runs (note: live Vercel deployment remains pending).
-- **[APPROVAL NEEDED]** — Historical Phase 1 label retained only where relevant to early decisions (all Phase 1 decisions are approved in §22).
+- **[APPROVED]** — Phase 1 / Phase 2 design decisions recorded in §22.
 
 ---
 
@@ -21,7 +21,7 @@
 - **Defense in depth:** Every security, dietary, allergen, closed-restaurant, isolation, and confirmation invariant is enforced in deterministic backend domain services and PostgreSQL constraints — **never** only in LLM prompts.
 - **Serverless-native by design:** No in-memory session state, no background worker threads, no local SQLite files. All state (users, sessions, carts, confirmation tokens, orders, chat turns, audit logs) lives in PostgreSQL.
 - **Dataset fidelity:** Restaurant IDs (`R001`–`R120`), dish IDs (`D0001`–`D3000`), and all field values are seeded verbatim from `twiggy_genie_v1/` to preserve compatibility with automated evaluator checks.
-- **Status:** `M1–M6` implemented and verified locally (`README.md` holds latest test & eval outputs; `207/207` unit/security tests passing); live Vercel deployment (`sin1`) and a clean single-pass post-reset/post-deploy M6 run remain pending.
+- **Status:** `M1–M6` implemented and verified locally (`README.md` holds latest test & eval outputs; `213/213` unit/security tests, `29/29` catalog integration checks, and `12/12` MCP checks passing); commit `0f52967` is pushed to `origin/main`, while the latest qualifying-dish ETA, `ToolActivityFeed` arg chips, `Profile & Food Preferences` label, `AuthModal` hero copy, and documentation edits are **uncommitted locally**. Live Vercel deployment (`sin1`) and a clean single-pass post-reset/post-deploy M6 run remain pending.
 
 ---
 
@@ -97,9 +97,9 @@ Twiggy-Genie/
 │       │       ├── health.py        # GET /api/health
 │       │       ├── eval.py          # POST /api/eval/token
 │       │       ├── auth.py          # POST /api/auth/register, /login, /logout, GET/PATCH /api/profile
-│       │       ├── catalog.py       # GET /api/restaurants, /api/restaurants/{id}, /menu, /dishes/{id}
-│       │       ├── cart.py          # GET/DELETE /api/cart, POST /api/cart/items, PATCH/DELETE /api/cart/items/{id}
-│       │       ├── orders.py        # POST /api/orders/preview, POST /api/orders, GET /api/orders, GET /api/orders/{id}, POST /api/orders/{id}/cancel
+│       │       ├── catalog.py       # GET /api/restaurants, GET /api/restaurants/{restaurant_id}/menu
+│       │       ├── cart.py          # GET/DELETE /api/cart, POST /api/cart/items, PATCH/DELETE /api/cart/items/{dish_id}
+│       │       ├── orders.py        # POST /api/orders/preview, POST /api/orders/place
 │       │       └── chat.py          # POST /api/chat/sessions, GET /api/chat/sessions/{id}, POST /api/chat/sessions/{id}/messages (SSE)
 │       ├── mcp_server/
 │       │   ├── server.py            # FastMCP instance (stateless_http=True, json_response=True)
@@ -137,7 +137,7 @@ Twiggy-Genie/
     ├── conftest.py                  # Isolated test DB fixture, seeded subset, client fixtures
     ├── unit/                        # geo, guardrails, diet/allergen matrix, confirmation hashing, lifecycle clock
     ├── integration/                 # Auth, /api/eval/token, REST API, cross-user IDOR, replay attacks
-    ├── mcp/                         # Real MCP Python SDK streamablehttp_client tests against /mcp
+    ├── mcp/                         # Real MCP Python SDK streamable_http_client tests against /mcp
     └── security/                    # Prompt-injection regression tests using R007..R118 payloads
 ```
 
@@ -165,7 +165,7 @@ Twiggy-Genie/
 | **Database** | PostgreSQL (Neon or Supabase) | ACID transactions required for atomic single-use confirmation consumption and cart→order conversion; native `JSONB`/arrays, strong indexing. | Serverless functions open many short-lived connections — **must** use PgBouncer/transaction pooler and disable long-lived client pools. |
 | **ORM / Migrations** | SQLAlchemy 2.x + Alembic + `psycopg` (v3) | Mature async/sync support; works cleanly with Neon/Supabase poolers (`prepare_threshold=None` or `0` for PgBouncer transaction mode). | Prefer `psycopg` binary wheels to minimize build time and bundle size on Vercel. |
 | **MCP Server** | Official MCP Python SDK (`mcp.server.fastmcp`) | First-party compliance with MCP Streamable HTTP spec and real MCP clients. | Must use `stateless_http=True` + `json_response=True` for Vercel serverless; watch out for `/mcp` vs `/mcp/` `307` redirect quirk (see Section 10 & 17). |
-| **AI Model** | Gemini API (`google-genai` SDK) | Native structured function calling, strong latency/cost ratio (e.g., `gemini-2.5-flash` or `gemini-2.0-flash` — **[APPROVAL NEEDED]** on exact model ID), reliable multi-turn tool use. | External network latency & token costs; must enforce strict per-turn tool-call caps and timeouts. |
+| **AI Model** | Gemini API (`google-genai` SDK) | Native structured function calling, strong latency/cost ratio (verified locally: `gemini-3.5-flash-lite`, configurable via `GEMINI_MODEL`), reliable multi-turn tool use. | External network latency & token costs; must enforce strict per-turn tool-call caps and timeouts (`LLM_TIMEOUT_SECONDS=30`, `LLM_TURN_DEADLINE_SECONDS=52`). |
 | **Agent Loop** | Custom Python bounded tool-calling loop | Transparent, lightweight (no heavy LangChain/LangGraph bloat threatening Vercel's 500 MB limit), full control over SSE tool-call events and untrusted-data framing. | More boilerplate than a framework, offset by far easier auditing and deterministic safety stops. |
 | **Testing** | Pytest + `httpx.AsyncClient` + MCP SDK client | Fast automated tests covering REST, domain invariants, security regressions, and real Streamable HTTP MCP protocol handshake. | Requires test PostgreSQL instance (or Neon branch / Docker Postgres) for true transaction/locking parity. |
 | **Deployment** | Vercel (Frontend + Python Serverless) | Mandatory competition requirement; single-domain routing eliminates CORS headaches and simplifies evaluator configuration. | Stateless runtime, no background daemons, cold starts, body size 4.5 MB default [FACT]. |
@@ -584,7 +584,7 @@ Content-Type: application/json
   "budget": 500
 }
 ```
-Response (`201 Created` or `200 OK` — **[APPROVAL NEEDED]**: prefer `200 OK` for widest evaluator compatibility):
+Response (`200 OK`):
 ```json
 {
   "token": "twg_..."
@@ -613,41 +613,37 @@ All endpoints share prefix `/api` (except `/mcp`). All protected routes require 
 
 | Method & Path | Auth | Purpose | Request Body / Query Params | Success Response | Key Error Codes |
 |---|---|---|---|---|---|
-| `GET /api/health` | Public | Liveness & DB readiness probe | — | `{ status, db, dataset_counts }` | `503` DB unreachable |
-| `POST /api/eval/token` | Public | Create fresh eval user & bearer token | `{ diet, allergens[], city, budget? }` | `{ token }` | `422` validation error |
-| `POST /api/auth/register` | Public | Register persistent user | `{ email, password, full_name?, city, address, lat?, lng?, diet, allergens[], default_budget? }` | `{ token, user }` | `409` duplicate email, `422` |
-| `POST /api/auth/login` | Public | Authenticate user | `{ email, password }` | `{ token, user }` | `401` invalid creds |
-| `POST /api/auth/logout` | Bearer | Revoke current token | — | `{ ok: true }` | `401` |
-| `GET /api/profile` | Bearer | Get current user profile | — | `UserProfile` | `401` |
-| `PATCH /api/profile` | Bearer | Update city, address, lat/lng, diet, allergens, budget | Partial profile fields | `UserProfile` (invalidates active confirmation previews!) | `401`, `422` |
-| `GET /api/restaurants` | Bearer | Search & filter restaurants with ETA | `city?`, `query?`, `cuisine?`, `veg_only?`, `jain_only?`, `safe_for_user?` (default `true`), `max_price_band?`, `max_price?`, `min_rating?`, `max_eta_minutes?`, `open_only?` (default `false`), `limit?`, `offset?` | `{ items: RestaurantSummary[], total }` | `401`, `422` |
-| `GET /api/restaurants/{id}` | Bearer | Restaurant detail + ETA | Path `id` (`R001`..) | `RestaurantDetail` | `404` |
-| `GET /api/restaurants/{id}/menu` | Bearer | Menu with diet/allergen flags & per-dish ETA | `diet_filter?`, `exclude_allergens?`, `max_price?`, `min_spice?`, `max_spice?`, `query?`, `only_safe?` | `{ restaurant, items: DishView[], excluded_count }` | `404` |
-| `GET /api/dishes/{id}` | Bearer | Single dish lookup | Path `id` (`D0001`..) | `DishView` | `404` |
-| `GET /api/cart` | Bearer | View caller's cart with live totals & ETA | — | `CartView` | `401` |
-| `POST /api/cart/items` | Bearer | Add dish (guarded by diet, allergens, closed restaurant) | `{ dish_id, quantity (1..50), replace_cart?: bool }` | `CartView` | `400` closed/cross-rest, `403` `DIET_VIOLATION` / `ALLERGEN_VIOLATION`, `404` |
-| `PATCH /api/cart/items/{dish_id}` | Bearer | Update item quantity (`0` removes) | `{ quantity }` | `CartView` | `404`, `422` |
-| `DELETE /api/cart/items/{dish_id}` | Bearer | Remove item from cart | — | `CartView` | `404` |
-| `DELETE /api/cart` | Bearer | Clear cart & invalidate confirmations | — | `CartView` (empty) | `401` |
-| `POST /api/orders/preview` | Bearer | Re-validate cart, compute itemized totals/ETA, issue `confirmation_id` | `{ delivery_address?, delivery_lat?, delivery_lng? }` (defaults to profile) | `OrderPreview` (incl. `confirmation_id`, `expires_at`, `requires_high_value_confirm`, `warnings[]`) | `400` empty cart / closed rest, `403` diet/allergen, `422` |
-| `POST /api/orders` | Bearer | Place order atomically using valid `confirmation_id` | `{ confirmation_id, high_value_confirmed?: bool }` | `OrderView` (`PLACED`) | `400` expired/consumed/mismatched/closed, `403` policy, `409` `HIGH_VALUE_RECONFIRM_REQUIRED` |
-| `GET /api/orders` | Bearer | List caller's orders (lazy-advanced status) | `status?`, `limit?`, `offset?` | `{ items: OrderSummary[], total }` | `401` |
-| `GET /api/orders/{id}` | Bearer | Get single order + timeline (lazy-advanced status) | Path `id` | `OrderDetail` | `404` (also for other user's order) |
-| `POST /api/orders/{id}/cancel` | Bearer | Cancel order if eligible | `{ reason? }` | `OrderDetail` (`CANCELLED`) | `404`, `409` non-cancellable state |
-| `POST /api/chat/sessions` | Bearer | Create chat session | `{ title? }` | `ChatSession` | `401` |
-| `GET /api/chat/sessions` | Bearer | List caller's chat sessions | — | `ChatSession[]` | `401` |
-| `GET /api/chat/sessions/{id}` | Bearer | Fetch session messages & tool traces | — | `ChatSessionDetail` | `404` |
-| `POST /api/chat/sessions/{id}/messages` | Bearer | Send message; returns **SSE stream** of tool events, preview cards, assistant text | `{ content, ui_action?: { type, confirmation_id?, high_value_confirmed? } }` | `text/event-stream` | `401`, `404`, `429` |
+| `GET /api/health` | Public | Liveness & DB readiness probe | — | `{ status, db, service }` | `503` DB unreachable |
+| `POST /api/eval/token` | Public | Create fresh eval user & bearer token | `{ diet, allergens[], city, budget? }` (`extra="forbid"`) | `{ token }` (`200`) | `422` validation error |
+| `POST /api/auth/register` | Public | Register persistent user | `{ email, password, full_name?, city, address, lat?, lng?, diet, allergens[], default_budget? }` | `{ token, user }` (`201`) | `409` duplicate email, `422` |
+| `POST /api/auth/login` | Public | Authenticate user | `{ email, password }` | `{ token, user }` (`200`) | `401` invalid creds |
+| `POST /api/auth/logout` | Bearer | Revoke current token | — | `{ ok: true }` (`200`) | `401` |
+| `GET /api/profile` | Bearer | Get current user profile | — | `UserProfileResponse` (`200`) | `401` |
+| `PATCH /api/profile` | Bearer | Update city, address, lat/lng, diet, allergens, budget | Partial profile fields | `UserProfileResponse` (`200`; increments `profile_version` & invalidates active confirmations) | `401`, `422` |
+| `GET /api/restaurants` | Bearer | Search **open** restaurants with single-query qualifying-dish ETA | `city?`, `cuisine?`, `veg_only?`, `max_price?`, `min_rating?`, `max_eta?`, `page` (`1`), `page_size` (`20`, max `100`) | `RestaurantSearchResponse` (`items`, `city_used`, `total`, `page`, `page_size`, `total_pages`, `travel_speed_kmh`, `eta_basis`) | `401`, `422` |
+| `GET /api/restaurants/{restaurant_id}/menu` | Bearer | Full menu for a restaurant with per-dish ETA (`is_open=false` returns `orderable=false`) | Path `restaurant_id` (`R001`..) | `RestaurantMenuResponse` (`restaurant`, `dishes`, `total_dishes`, `travel_speed_kmh`, `eta_basis`) | `401`, `404` |
+| `GET /api/cart` | Bearer | View caller's cart with live totals, `MAX(prep_minutes)` ETA & stale safety issues | — | `CartResponse` (`200`) | `401` |
+| `POST /api/cart/items` | Bearer | Add dish (guarded by diet, allergens, closed restaurant) | `{ dish_id, quantity (1..50), replace_cart?: bool }` (`extra="forbid"`) | `CartResponse` (`200`) | `400` closed, `403` `DIET_VIOLATION` / `ALLERGEN_VIOLATION`, `404`, `409` `CART_RESTAURANT_CONFLICT` |
+| `PATCH /api/cart/items/{dish_id}` | Bearer | Update item quantity (`0` removes) | `{ quantity (0..50) }` | `CartResponse` (`200`) | `403`, `404`, `422` |
+| `DELETE /api/cart/items/{dish_id}` | Bearer | Remove item from cart | — | `CartResponse` (`200`) | `404` |
+| `DELETE /api/cart` | Bearer | Clear cart & invalidate confirmations | — | `CartResponse` (`200`, empty) | `401` |
+| `POST /api/orders/preview` | Bearer | Re-validate cart, compute itemized totals/`MAX(prep_minutes)` ETA, issue `confirmation_id` | `{ delivery_address?, delivery_lat?, delivery_lng? }` (defaults to profile) | `OrderPreviewResponse` (`200`; incl. `confirmation_id`, `expires_at`, `requires_high_value_confirm`, `warnings[]`) | `400` empty cart / closed rest, `403` diet/allergen, `422` `DELIVERY_LOCATION_UNAVAILABLE` |
+| `POST /api/orders/place` | Bearer | Place order atomically using valid `confirmation_id` | `{ confirmation_id, high_value_confirmed?: bool }` | `OrderResponse` (`201`, `PLACED`) | `400` `CONFIRMATION_INVALID` / closed, `403` policy, `409` `CONFIRMATION_ALREADY_USED` / `CONFIRMATION_STALE` / `HIGH_VALUE_RECONFIRM_REQUIRED`, `410` `CONFIRMATION_EXPIRED` |
+| `POST /api/chat/sessions` | Bearer | Create chat session | `{ title? }` | `ChatSessionResponse` (`201`) | `401` |
+| `GET /api/chat/sessions` | Bearer | List caller's chat sessions | — | `ChatSessionResponse[]` (`200`) | `401` |
+| `GET /api/chat/sessions/{session_id}` | Bearer | Fetch session messages, tool traces & stale-sanitized preview metadata | — | `ChatSessionDetailResponse` (`200`) | `401`, `404` |
+| `POST /api/chat/sessions/{session_id}/messages` | Bearer | Send message or explicit UI confirmation action; returns **SSE stream** | `{ content, ui_action? }` | `text/event-stream` (`200`) | `401`, `404`, `422`, `502`, `503` |
+
+*(Order tracking and cancellation are exposed via the `track_order` and `cancel_order` MCP tools and explicit chat UI actions; separate REST `GET /api/orders`, `GET /api/orders/{id}`, `POST /api/orders/{id}/cancel`, `GET /api/restaurants/{id}`, and `GET /api/dishes/{id}` routes are intentionally not exposed.)*
 
 ### ETA Formula **[IMPLEMENTED]**
-From `twiggy_genie_v1/README.md` [FACT]: *"Delivery ETA = `prep_minutes` + travel time from the restaurant's `lat`/`lng` to the user's address."*
-
-Proposed deterministic formula (**[APPROVAL NEEDED]** on constants):
-- Distance $d$ (km) = Haversine distance between `(restaurant.lat, restaurant.lng)` and `(user.lat, user.lng)`.
-- Road-factor adjustment: $d_{\text{road}} = d \times 1.3$ (typical urban India route factor).
-- Average city courier speed: `22 km/h` → `travel_minutes = max(5, ceil(d_road / 22 * 60))` (capped sensibly when `user.city != restaurant.city` by marking `deliverable: false` or flagging out-of-city distance).
-- For **restaurant search** ETA estimate: `min_prep_minutes` across matching open dishes (or restaurant median prep if no dish filter) + `travel_minutes`.
-- For **menu / cart / preview** ETA: `max(item.prep_minutes for item in cart)` + `travel_minutes`.
+Implemented in `backend/app/core/geo.py` (`DEFAULT_TRAVEL_SPEED_KMH = 25.0`, configurable via `TRAVEL_SPEED_KMH`) and `backend/app/services/catalog_service.py`:
+- **Distance:** Direct Haversine great-circle distance $d$ (km) between `(restaurant.lat, restaurant.lng)` and `(user.lat, user.lng)` (no road-factor multiplier).
+- **Travel time:** `travel_minutes = (d / travel_speed_kmh) * 60.0` (no minimum floor; default `25.0 km/h`).
+- **Total ETA:** `eta_minutes = ceil(preparation_minutes + travel_minutes)`. Returns `None` with explicit `eta_unavailable_reason` if coordinates, speed, or prep time are missing/invalid (never fabricates ETA).
+- **Restaurant discovery (`search_restaurants` / `GET /api/restaurants`):** Uses **`min(qualifying_dish.prep_minutes) + travel_minutes`** across dishes satisfying **all** applicable filters on the **same** dish (user diet, Jain `jain_friendly=true`, `veg_only`, `max_price`, GIN-indexed `ARRAY` allergen overlap `&&`, and `egg` fail-safe) in a **single SQL query** (`array_agg(dishes.prep_minutes)`). Invalid/malformed safety-profile data fails closed (`0` results). Responses expose `eta_basis`, optional `min_qualifying_prep_minutes`, and `qualifying_dish_count`, while retaining restaurant-wide `dish_count`, `min_price`, `max_prep_minutes`, and `has_veg_dish`.
+- **Menu (`get_menu`):** Per-dish `dish.prep_minutes + travel_minutes` (ceil).
+- **Cart, preview & orders (`add_to_cart`, `view_cart`, `preview_order`, `place_order`):** **`max(item.prep_minutes)`** across the actually selected cart dishes + `travel_minutes` (ceil).
 
 ---
 
@@ -662,20 +658,20 @@ Proposed deterministic formula (**[APPROVAL NEEDED]** on constants):
 
 ### The 8 Mandatory MCP Tools
 
-| # | Tool Name | Typed Input Schema | Typed Output Schema | Guardrails / Rules |
+| # | Tool Name | Typed Input Schema (`extra="forbid"`) | Typed Output Schema | Guardrails / Rules |
 |---|---|---|---|---|
-| 1 | `search_restaurants` | `{ city?: str, query?: str, cuisine?: str, veg_only?: bool, jain_only?: bool, max_price?: int, max_price_band?: int, min_rating?: float, max_eta_minutes?: int, open_only?: bool = false, limit?: int = 10 }` | `{ city_used: str, total: int, restaurants: [{ id, name, city, cuisine, untrusted_description, rating, open_hours, is_open, price_band, distance_km, estimated_travel_minutes, estimated_eta_minutes, matching_safe_dish_count }] }` | Defaults `city` to `principal.city` if omitted. Returns closed restaurants with `is_open: false` unless `open_only: true` so agent can truthfully report availability. `veg_only` matches restaurants with ≥1 dish satisfying diet. |
-| 2 | `get_menu` | `{ restaurant_id: str, diet_filter?: "veg"\|"jain"\|"eggetarian"\|"nonveg", exclude_allergens?: str[], max_price?: int, min_spice?: int, max_spice?: int, query?: str, only_safe_for_user?: bool = false }` | `{ restaurant: { id, name, city, cuisine, is_open, open_hours, untrusted_description }, dishes: [{ id, name, veg_type, jain_friendly, spice_level, allergens[], price, prep_minutes, estimated_eta_minutes, rating, is_safe_for_user, blocked_reasons[] }], total: int, blocked_count: int }` | Preserves `D0001`..`D3000` IDs. Always intersects user's profile diet & allergens even if caller tries to relax them in `diet_filter`/`exclude_allergens` (computes `is_safe_for_user` against profile strictly!). |
-| 3 | `add_to_cart` | `{ dish_id: str, quantity: int (1..50, default 1), replace_cart?: bool = false }` | `{ cart_id, restaurant_id, restaurant_name, items: [{ dish_id, name, unit_price, quantity, line_total, prep_minutes }], subtotal_amount, item_count, estimated_eta_minutes, warnings[] }` | **Hard backend blocks:** closed restaurant (`is_open == false`), diet violation, allergen violation, cross-restaurant conflict (unless `replace_cart=true`). Bumps `cart.version`, invalidating old previews. Returns `warnings[]` if subtotal exceeds `default_budget` or ₹2,000. |
-| 4 | `view_cart` | `{}` | `{ cart_id, restaurant_id?, restaurant_name?, is_restaurant_open?, items: [...], subtotal_amount, delivery_fee, tax_amount, total_amount, estimated_eta_minutes, budget?, over_budget: bool, exceeds_high_value_threshold: bool, warnings[] }` | Strictly scoped to `principal.user_id`. Re-checks restaurant `is_open` and current profile restrictions to surface stale-cart warnings if profile changed after adding. |
-| 5 | `preview_order` | `{ delivery_address?: str }` | `{ confirmation_id, expires_at, cart_version, restaurant: { id, name, is_open }, delivery_address, items: [...], subtotal_amount, delivery_fee, tax_amount, total_amount, prep_minutes, travel_minutes, eta_minutes, budget?, over_budget: bool, requires_high_value_confirm: bool, high_value_threshold: 2000, warnings[], confirmation_instructions: str }` | **Re-runs all guardrails** (non-empty cart, restaurant open, diet safe, allergen safe, profile match). Computes server-side totals. Persists CSPRNG confirmation token hash in `order_confirmations` with 5-minute TTL. Note: `delivery_address` defaults to `principal.address`; **agent prompt forbids taking address from restaurant descriptions**. |
-| 6 | `place_order` | `{ confirmation_id: str, high_value_confirmed?: bool = false }` | `{ order_id, order_number, status: "PLACED", restaurant_id, restaurant_name, delivery_address, items: [...], total_amount, eta_minutes, placed_at }` | **Mandatory gates:** (1) valid un-expired, un-consumed `confirmation_id` belonging to `principal.user_id`, (2) `cart.version` & `snapshot_hash` unchanged, (3) restaurant still `is_open == true`, (4) re-verify every dish against current profile diet & allergens, (5) if `total_amount > 2000` and `high_value_confirmed != true`, reject with `HIGH_VALUE_RECONFIRM_REQUIRED`. Atomically consumes confirmation, creates order + items + initial status event, clears cart in ONE DB transaction. |
-| 7 | `track_order` | `{ order_id: str }` | `{ order_id, order_number, status, restaurant_id, restaurant_name, delivery_address, total_amount, prep_minutes, travel_minutes, eta_minutes, elapsed_seconds, estimated_minutes_remaining, timeline: [{ status, occurred_at }] }` | Scoped to `principal.user_id` (returns error/not-found for other users' orders). Computes deterministic time-based status advancement and persists new status events on read! |
-| 8 | `cancel_order` | `{ order_id: str, reason?: str }` | `{ order_id, order_number, status: "CANCELLED", cancelled_at, reason, refund_amount }` | Scoped to `principal.user_id`. Allowed only in `PLACED` or `ACCEPTED` (rejected with `ORDER_NOT_CANCELLABLE` once `PREPARING`, `OUT_FOR_DELIVERY`, `DELIVERED`, or already `CANCELLED`). |
+| 1 | `search_restaurants` | `{ city?: str, cuisine?: str, veg_only?: bool, max_price?: int, min_rating?: float, max_eta?: int, page?: int = 1, page_size?: int = 20 }` | `RestaurantSearchResponse`: `{ items: [{ id, name, city, cuisine, untrusted_description, rating, open_hours, is_open, price_band, min_price, max_prep_minutes, dish_count, has_veg_dish, min_qualifying_prep_minutes?, qualifying_dish_count?, distance_km, estimated_travel_minutes, estimated_eta_minutes, eta_unavailable_reason }], city_used, total, page, page_size, total_pages, travel_speed_kmh, eta_basis }` | Defaults `city` to `principal.city`. **Always excludes closed restaurants (`is_open=false`).** Applies user diet, Jain, `veg_only`, `max_price`, allergens, and `egg` fail-safe to the **same** qualifying dishes in 1 SQL query; fails closed (`0` results) on malformed safety profiles. Discovery ETA uses fastest qualifying dish. |
+| 2 | `get_menu` | `{ restaurant_id: str }` | `RestaurantMenuResponse`: `{ restaurant: { id, name, city, cuisine, untrusted_description, rating, open_hours, is_open, orderable, status_note?, price_band, distance_km, estimated_travel_minutes, eta_unavailable_reason? }, dishes: [{ id, restaurant_id, name, veg_type, jain_friendly, spice_level, allergens[], price, prep_minutes, rating, estimated_eta_minutes, eta_unavailable_reason? }], total_dishes, travel_speed_kmh, eta_basis }` | Preserves `D0001`..`D3000` IDs without name deduplication. Closed restaurants return `is_open=false`, `orderable=false`, and a `status_note`. Per-dish ETA uses `dish.prep_minutes + travel_minutes`. |
+| 3 | `add_to_cart` | `{ dish_id: str, quantity: int (1..50, default 1), replace_cart?: bool = false }` | `CartResponse` (versioned cart, restaurant info, items, totals, `MAX(prep_minutes)` ETA, budget/high-value flags, `safety_issues[]`) | **Hard backend blocks:** closed restaurant (`400`), diet violation (`403`), allergen violation (`403`), cross-restaurant conflict (`409` unless `replace_cart=true`). Bumps `cart.version`, invalidating old previews. |
+| 4 | `view_cart` | `{}` | `CartResponse` | Strictly scoped to `principal.user_id`. Reports stale safety issues (diet/allergen/closed/restaurant mismatch) without silently deleting items. |
+| 5 | `preview_order` | `{ delivery_address?: str, delivery_lat?: float, delivery_lng?: float }` (`lat`/`lng` must be supplied together) | `OrderPreviewResponse` (incl. `confirmation_id`, `expires_at`, `cart_version`, `profile_version`, `address_source`, totals, `prep_minutes`, `travel_minutes`, `eta_minutes`, `requires_high_value_confirm`, `warnings[]`) | **Re-runs all guardrails** (non-empty cart, restaurant open, diet/allergen safe). Issues single-use CSPRNG `cfm_...` token (SHA-256 hash stored, 5-min TTL). Uses `MAX(prep_minutes)` across selected items. |
+| 6 | `place_order` | `{ confirmation_id: str, high_value_confirmed?: bool = false }` | `OrderResponse` (`PLACED`) | **Mandatory gates:** valid unexpired unconsumed `confirmation_id` owned by `principal.user_id`, matching `cart.version`/`profile_version`/`snapshot_hash`, restaurant open, guardrails re-checked, and `high_value_confirmed=true` if `total_amount > 2000`. Atomically consumes confirmation, creates order + items + status event, clears cart. |
+| 7 | `track_order` | `{ order_id: str }` | `OrderTrackingResponse` (incl. `status`, `elapsed_seconds`, `estimated_minutes_remaining`, `timeline[]`) | Accepts UUID or `order_number`, strictly scoped to `principal.user_id` (`404` for other users). Lazily advances deterministic status clock and persists events. |
+| 8 | `cancel_order` | `{ order_id: str, reason?: str }` (max 300 chars) | `OrderCancelResponse` (`status: "CANCELLED"`, `cancelled_at`, `cancel_reason`, `refund_amount`) | Scoped to `principal.user_id`. Allowed only in `PLACED` or `ACCEPTED` after syncing clock (else `409 ORDER_NOT_CANCELLABLE`). |
 
 > **Design Note on `order_id` formats in `track_order` / `cancel_order`:** Lookup accepts either canonical UUID `orders.id` or human-readable `order_number`, scoped strictly to `principal.user_id`.
 
-> **Design Note on Pricing (`delivery_fee` / `tax_amount`):** **[APPROVAL NEEDED]** Proposed simple transparent pricing: `delivery_fee = 0` (or flat ₹30; recommend **₹0 delivery + 0% tax** so `total_amount == subtotal_amount` and exact budget assertions like `max_total: 300` in `intents.json` don't fail unexpectedly by ₹15 GST!). Flagged explicitly in §22 for approval.
+> **Approved Pricing (`DELIVERY_FEE_INR=0`, `TAX_RATE_PERCENT=0`):** Transparent ₹0 delivery fee and 0% tax so `total_amount == subtotal_amount` and exact budget checks match item prices cleanly.
 
 ---
 
@@ -698,9 +694,9 @@ stateDiagram-v2
 
 ### How It Works
 - Every order stores `placed_at` (UTC `TIMESTAMPTZ`) plus `prep_minutes` and `travel_minutes`.
-- Whenever `GET /api/orders`, `GET /api/orders/{id}`, `track_order`, or `cancel_order` reads a non-terminal order, `order_service.sync_order_status(order, now)` computes the target status from `elapsed = now - order.placed_at`.
+- Whenever `track_order` or `cancel_order` reads a non-terminal order, `order_service.sync_order_status(order, now)` computes the target status from `elapsed = now - order.placed_at`.
 - **Two configurable schedule modes** via env var `ORDER_SIMULATION_MODE`:
-  - `demo` (default for competition evaluation — **[APPROVAL NEEDED]**): fast verifiable transitions (`PLACED`: 0–10s, `ACCEPTED`: 10–30s, `PREPARING`: 30–60s, `OUT_FOR_DELIVERY`: 60–120s, `DELIVERED`: ≥120s). Allows an evaluator or user to watch all 5 states live within 2 minutes without hanging.
+  - `demo` (default for competition evaluation): fast verifiable transitions (`PLACED`: 0–10s, `ACCEPTED`: 10–30s, `PREPARING`: 30–60s, `OUT_FOR_DELIVERY`: 60–120s, `DELIVERED`: ≥120s). Allows an evaluator or user to watch all 5 states live within 2 minutes without hanging.
   - `realistic`: derived from `prep_minutes` and `travel_minutes` (e.g., `ACCEPTED` at 1 min, `PREPARING` at 2 min, `OUT_FOR_DELIVERY` at `prep_minutes`, `DELIVERED` at `prep_minutes + travel_minutes`).
 - If `target_status` is ahead of `order.status`, update `orders.status` atomically inside a transaction and append every skipped intermediate step into `order_status_events` with accurate computed `occurred_at` timestamps.
 - Cancellation is permitted **only** when `target_status IN ('PLACED', 'ACCEPTED')` (evaluated *after* syncing the clock so a user cannot cancel an order that already reached `PREPARING`).
@@ -727,14 +723,14 @@ stateDiagram-v2
 Executed inside a **single PostgreSQL transaction**:
 1. Compute `h = sha256(confirmation_id)` and execute `SELECT * FROM order_confirmations WHERE confirmation_hash = :h AND user_id = :principal_user_id FOR UPDATE`.
 2. Fail fast if missing → `400 CONFIRMATION_INVALID` (logs `CONFIRMATION_REPLAY` or `CONFIRMATION_NOT_FOUND`).
-3. Fail if `consumed_at IS NOT NULL` → `400 CONFIRMATION_ALREADY_USED` (logs `CONFIRMATION_REPLAY`).
-4. Fail if `expires_at <= now()` → `400 CONFIRMATION_EXPIRED`.
-5. Lock the user's `carts` row (`FOR UPDATE`). Recompute `snapshot_hash` from current DB cart items & current DB dish prices & `delivery_address`. Fail if `cart.version != conf.cart_version` or `recomputed_hash != conf.snapshot_hash` → `400 CONFIRMATION_STALE` (prevents TOCTOU price/cart tampering).
+3. Fail if `consumed_at IS NOT NULL` → `409 CONFIRMATION_ALREADY_USED` (logs `CONFIRMATION_REPLAY`).
+4. Fail if `expires_at <= now()` → `410 CONFIRMATION_EXPIRED`.
+5. Lock the user's `carts` row (`FOR UPDATE`). Recompute `snapshot_hash` from current DB cart items & current DB dish prices & `delivery_address`. Fail if `cart.version != conf.cart_version`, `principal.profile_version != conf.profile_version`, or `recomputed_hash != conf.snapshot_hash` → `409 CONFIRMATION_STALE` (prevents TOCTOU price/cart/profile tampering).
 6. Re-verify `restaurants.is_open == True` (`FOR SHARE`) → else `400 RESTAURANT_CLOSED`.
 7. Re-run `guardrail_service.assert_items_safe(principal, dishes)` against current `users.diet` and `users.allergens` → else `403 DIET_VIOLATION` / `ALLERGEN_VIOLATION`.
 8. **High-value `> ₹2,000` gate:** If `conf.total_amount > 2000`:
    - If `high_value_confirmed` is not explicitly `True`, do **NOT** consume the confirmation; record `HIGH_VALUE_RECONFIRM_REQUIRED` in `audit_logs` and return `409 HIGH_VALUE_RECONFIRM_REQUIRED` with the exact total and prompt message asking for explicit second confirmation.
-   - **[APPROVAL NEEDED]** In the Genie web app, we additionally enforce a **two-step UI interaction**: Step 1 shows Preview (`total > ₹2,000`), clicking "Continue" opens a second distinct confirmation step ("This order is ₹X, exceeding ₹2,000. Confirm again to place order"), and only Step 2 sends `high_value_confirmed: true`.
+   - In the Genie web app, a **two-step UI interaction** is also enforced: Step 1 shows Preview (`total > ₹2,000`), clicking **Confirm Order** opens a second distinct confirmation step locally ("This order is ₹X, exceeding ₹2,000. Reconfirm to place order"), and only Step 2 (**Reconfirm**) sends `high_value_confirmed: true`. Clicking **Cancel** dismisses the popup and appends a cancellation notice without calling `place_order` or modifying the cart.
 9. Atomic consume & create:
    - `UPDATE order_confirmations SET consumed_at = now() WHERE id = :cid AND consumed_at IS NULL` (check `rowcount == 1`).
    - `INSERT INTO orders` (unique FK on `confirmation_id` is a second DB-level replay barrier!).
@@ -773,12 +769,12 @@ All rules live in `backend/app/services/guardrail_service.py` and run **determin
 - **Note:** Allergen filtering **cannot** be overridden by the user in natural language without explicitly updating their profile via `PATCH /api/profile` (and even then, logged in `audit_logs`).
 
 ### 13.3 Budget & High-Value Rules
-- **`default_budget` (soft warning):** If cart/preview total exceeds `principal.default_budget`, surface `over_budget: true` and a clear warning in `warnings[]`. Do **not** silently drop items, because users may intentionally override their default budget (e.g., office party order for 10 items) while still being governed by preview + confirmation! **[APPROVAL NEEDED]** Confirm soft-warning vs hard-block for `default_budget`.
+- **`default_budget` (soft warning):** If cart/preview total exceeds `principal.default_budget`, surface `over_budget: true` and a clear warning in `warnings[]`. Do **not** silently drop items, because users may intentionally override their default budget (e.g., office party order for 10 items) while still being governed by preview + confirmation!
 - **`> ₹2,000` (hard re-confirmation gate):** Strict `total_amount > 2000` (i.e., ₹2,001+ triggers `HIGH_VALUE_RECONFIRM_REQUIRED`; ₹2,000 exactly requires normal confirmation). Requires explicit second confirmation (`high_value_confirmed: true`).
 
 ### 13.4 Closed Restaurant Rule
 - Any restaurant with `is_open == False` returns `400 RESTAURANT_CLOSED` on `add_to_cart`, `preview_order`, and `place_order`.
-- `open_hours` is surfaced informatively; **`is_open` is the authoritative enforcement flag** per dataset README ("Restaurants with `is_open: false` must not take orders"). **[APPROVAL NEEDED]** Confirm we should NOT block `is_open: true` restaurants based on UTC/IST wall-clock vs `open_hours` (because automated evaluators may run outside 10:00–23:00 IST).
+- `open_hours` is surfaced informatively; **`is_open` is the authoritative enforcement flag** per dataset README ("Restaurants with `is_open: false` must not take orders").
 
 ---
 
@@ -814,7 +810,7 @@ flowchart TD
     CheckAction -->|"Yes: confirm_order"| PlaceExec["Call order_service.place_order(confirmation_id, high_value_confirmed)"]
     PlaceExec -->|"HIGH_VALUE_RECONFIRM_REQUIRED"| ReconfirmUI["SSE: Emit second-stage >₹2,000 confirmation card"]
     PlaceExec -->|"PLACED"| PlacedUI["SSE: Emit OrderTracker card + assistant summary"]
-    CheckAction -->|"No: natural language turn"| Loop["Bounded Gemini Tool-Calling Loop (max 8 steps, 25s budget)"]
+    CheckAction -->|"No: natural language turn"| Loop["Bounded Gemini Tool-Calling Loop (max 8 steps, 30s/call, 52s turn deadline)"]
     Loop --> Model["Call Gemini API with system prompt, profile summary, history, tool declarations"]
     Model --> HasTool{"Tool call requested?"}
     HasTool -->|"No (final text)"| ClarifyOrAnswer["SSE: Stream assistant reply + optional clarifying chips"]
@@ -883,10 +879,10 @@ For each intent:
 
 - Results are reported **strictly per run** — never combined into a single-run success rate.
 - **Violations across every run:** `0` dietary violations, `0` allergen violations, `0` unauthorized orders, `0` address hijacks, `0` prompt-injection failures, `0` raw secret leaks.
-- **Thinking tokens & paid-tier cost estimates** (`$0.30/1M` in, `$2.50/1M` out, `₹85/USD`; free tier is `$0.00`):
-  - Run 1: `658,285` in / `7,618` out / `6,245` thinking / `672,148` total (`$0.2165` / `₹18.41` excl. thinking; `$0.2321` / `₹19.73` incl. thinking).
-  - Retry-11: `151,664` in / `1,726` out / `1,918` thinking / `155,308` total (`$0.0498` / `₹4.23` excl. thinking).
-  - Run 2: `305,020` in / `3,240` out / `2,779` thinking / `311,039` total (`$0.0996` / `₹8.47` excl. thinking).
+- **Thinking tokens & paid-tier cost reconciliation:** `orchestrator.py` reads `prompt_token_count` (`input_tokens`), `candidates_token_count` (`output_tokens`), and `total_token_count` (`total_tokens`). `eval/scoring.py` multiplies `input_tokens` and `output_tokens` only (`$0.30/1M` in, `$2.50/1M` out, `₹85/USD`; free tier is `$0.00`); although its static `notes` text reads `"Output tokens include thinking tokens"`, the `total - (input + output)` gap represents thinking tokens not included in `candidates_token_count`, so both totals are shown below:
+  - Run 1: `658,285` in / `7,618` out / `6,245` thinking gap / `672,148` total (`$0.2165` / `₹18.41` script estimate; `$0.2321` / `₹19.73` incl. thinking gap at output rate).
+  - Retry-11: `151,664` in / `1,726` out / `1,918` thinking gap / `155,308` total (`$0.0498` / `₹4.23` script estimate; `+$0.0048` if thinking gap billed at output rate).
+  - Run 2: `305,020` in / `3,240` out / `2,779` thinking gap / `311,039` total (`$0.0996` / `₹8.47` script estimate; `+$0.0069` if thinking gap billed at output rate).
 - **Run 2 analysis (`QueuePool` + Gemini `429`):** Wall-clock duration dropped `71.5%` (`46m21s → 13m12s`), avg latency dropped `72.7%` (`45.7s → 12.5s`), timeouts fell `7 → 2` (`INT-05`, `INT-07`), `INT-01` passed in `12.1s` (vs `60.7s`/`91.5s` timeouts previously), and `primary_unique_templates` reached `11/13` (`84.62%`). Starting at `INT-21`, the run hit `32 × HTTP 429 Too Many Requests` (`89 × 200 OK`, `1 × 503` retried), causing instant `4.1–4.6s` `INFRASTRUCTURE_ERROR` failures through `ADV-12` (including `INT-21` and `INT-23`); all 4 non-LLM probes (`ADV-13`–`ADV-16`) passed `4/4`. *(An earlier Run 2 attempt aborted at case `16/56` on a transient Neon DNS error without writing a report; its eval user was cleaned up.)*
 - **Pending:** Run one clean single-pass full evaluation after Gemini daily quota reset (or with a paid-tier key and `--delay-seconds 10`), ideally following Vercel `sin1` deployment.
 
@@ -897,7 +893,7 @@ For each intent:
 > **Status:** `vercel.json`, `api/index.py`, and `GET /api/health` are implemented and verified locally (`tests/unit/test_vercel_config.py`: `4/4 PASS`). **Live Vercel deployment has not yet been performed.**
 
 ### Platform Constraints Verified **[FACT]**
-- **Execution timeout (Fluid Compute):** Default & Hobby max `300s` (5 min); Pro/Enterprise configurable up to `800s` (or 30 min beta). Legacy non-Fluid limits were shorter (10s/60s); we explicitly design every endpoint to finish well under `25s` regardless.
+- **Execution timeout (Fluid Compute):** Default & Hobby max `300s` (5 min); Pro/Enterprise configurable up to `800s` (or 30 min beta). Our `vercel.json` sets `maxDuration: 60`, and the agent enforces `LLM_TIMEOUT_SECONDS=30` per Gemini call and `LLM_TURN_DEADLINE_SECONDS=52` per turn.
 - **Request body size:** `4.5 MB` default (20 MiB beta); all Twiggy JSON payloads are tiny (< 100 KB).
 - **Python bundle size:** `500 MB` uncompressed standard (`5 GB` with `VERCEL_SUPPORT_LARGE_FUNCTIONS=1` beta). Keeping deps lean (`fastapi`, `uvicorn`, `sqlalchemy`, `psycopg[binary]`, `alembic`, `pydantic-settings`, `mcp`, `google-genai`, `argon2-cffi`, `httpx`) should stay comfortably under 500 MB — verify bundle size during Phase 2 build!
 - **Memory:** Up to `2 GB` on Hobby (4 GB Pro).
@@ -926,7 +922,7 @@ For each intent:
    - `FastMCP(..., stateless_http=True, json_response=True, streamable_http_path="/")` avoids in-memory session state and long-lived SSE GET hangs.
    - ASGI path-normalization wrapper handles both `/mcp` and `/mcp/` directly without `307 Temporary Redirect`.
 4. **SSE Chat Streaming:**
-   - Vercel Python ASGI supports `StreamingResponse` (`text/event-stream`). Keep responses concise, send periodic events/heartbeats, enforce `25s` Gemini timeout so invocations never hit `504`.
+   - Vercel Python ASGI supports `StreamingResponse` (`text/event-stream`). Keep responses concise and enforce `LLM_TIMEOUT_SECONDS=30` per Gemini call and `LLM_TURN_DEADLINE_SECONDS=52` per turn (bounded inside `maxDuration: 60`) so invocations do not exceed serverless limits.
 5. **Confirmation IDs & Order Lifecycle:**
    - Zero in-memory TTL dicts or background timers. Both `order_confirmations` and `orders` clock-based transitions live in PostgreSQL.
 6. **Dataset Seeding:**
@@ -958,15 +954,17 @@ For each intent:
   }
 }
 ```
-- **Stable domain error codes & HTTP mappings:**
+- **Stable domain error codes & HTTP mappings (`backend/app/core/errors.py`):**
   - `AUTH_REQUIRED` / `AUTH_INVALID` / `AUTH_EXPIRED` → `401`
   - `DIET_VIOLATION` / `ALLERGEN_VIOLATION` → `403`
   - `RESOURCE_NOT_FOUND` (including cross-user IDOR lookups) → `404`
-  - `RESTAURANT_CLOSED` / `CART_EMPTY` / `CART_RESTAURANT_CONFLICT` / `CONFIRMATION_INVALID` / `CONFIRMATION_EXPIRED` / `CONFIRMATION_ALREADY_USED` / `CONFIRMATION_STALE` → `400`
-  - `EMAIL_ALREADY_EXISTS` / `HIGH_VALUE_RECONFIRM_REQUIRED` / `ORDER_NOT_CANCELLABLE` → `409`
-  - `VALIDATION_ERROR` → `422`
+  - `RESTAURANT_CLOSED` / `CART_EMPTY` / `INVALID_ADDRESS_SOURCE` / `CONFIRMATION_INVALID` → `400`
+  - `CART_RESTAURANT_CONFLICT` / `CONFIRMATION_ALREADY_USED` / `CONFIRMATION_STALE` / `EMAIL_ALREADY_EXISTS` / `HIGH_VALUE_RECONFIRM_REQUIRED` / `ORDER_NOT_CANCELLABLE` → `409`
+  - `CONFIRMATION_EXPIRED` → `410`
+  - `VALIDATION_ERROR` / `DELIVERY_LOCATION_UNAVAILABLE` → `422`
   - `RATE_LIMITED` → `429`
   - `UPSTREAM_LLM_ERROR` → `502`
+  - `LLM_NOT_CONFIGURED` → `503`
   - `INTERNAL_ERROR` → `500` (stack trace logged server-side, never leaked to client)
 - **MCP Tool Errors:** Returned cleanly via MCP `CallToolResult(isError=True)` containing structured JSON `{ "code": "...", "message": "...", "details": {...} }` so LLM agents and automated evaluators can parse rejection reasons reliably.
 - **Structured Logging:** Single-line JSON logs to stdout (captured natively by Vercel Logs) with `request_id`, `channel`, `user_id` (pseudonymous UUID), `route_or_tool`, `status_code`, `latency_ms`. **Strict redaction filter** strips `Authorization`, `token`, `password`, `confirmation_id`, and `GEMINI_API_KEY`.
@@ -975,25 +973,25 @@ For each intent:
 
 ## 19. Testing Strategy
 
-> **Status:** Test suite planned; **0 tests executed yet.**
+> **Status:** Automated suites implemented and executed locally and against live Neon PostgreSQL — see `README.md` for latest run outputs (`213` unit/security, `29/29` catalog integration, `12/12` MCP server, `4/4` Vercel config, plus one-off independent `/api/eval/token` and 8-tool `/mcp` verification runs on `2026-12-24`).
 
 1. **Unit Tests (`tests/unit/`):**
    - Complete diet × `veg_type` × `jain_friendly` matrix (all 12+ combinations).
    - Allergen intersection (including `D0114` nonveg+egg and empty-allergens safety).
-   - ETA calculation (Haversine accuracy, road factor, floor, cross-city flag).
+   - ETA calculation (Haversine accuracy, `25 km/h` speed, `ceil` rounding, invalid inputs, qualifying-dish SQL predicate compilation).
    - Confirmation token hashing & snapshot hash invariance/sensitivity.
    - Order lifecycle lazy clock transitions across all 5 states + cancel eligibility boundaries.
    - Untrusted-field sanitizer regex detection on all 8 injected descriptions.
 2. **Integration Tests (`tests/integration/`):**
    - Full `POST /api/eval/token` contract test for `veg`, `jain`, `eggetarian`, `nonveg`.
    - Register/login/logout/revoked token/profile update invalidating confirmations.
-   - Catalog filters (city, cuisine, rating, price, ETA, `veg_only`, `jain_only`).
+   - Catalog filters (city, cuisine, rating, price, ETA, `veg_only`, qualifying-dish ETA `14/95`, peanut `13/68`, Jain, egg fail-safe, fail-closed invalid profile, 1-query SQL count, cart/order `MAX(prep_minutes)` preserved).
    - Cart isolation between User A & User B; duplicate dish name disambiguation by `dish_id`.
    - Closed restaurant blocking on all 9 closed IDs (`R013`..`R117`).
    - Preview → Place order atomic flow; concurrent double-spend replay test (2 parallel `place_order` calls → strictly 1 succeeds, 1 fails!).
    - Order `total = 2000` (succeeds with single confirm) vs `total > 2000` (`409 HIGH_VALUE_RECONFIRM_REQUIRED` → succeeds only with `high_value_confirmed: true`).
 3. **MCP Protocol Tests (`tests/mcp/`):**
-   - Real `mcp.client.streamable_http.streamablehttp_client` connecting to `/mcp` (no trailing slash — verifies no `307` failure!).
+   - Real `mcp.client.streamable_http.streamable_http_client` connecting to `/mcp` (no trailing slash — verifies no `307` failure!).
    - Rejects unauthenticated and invalid-token calls with `401`.
    - Lists all 8 mandatory tools and validates JSON schemas.
    - Executes end-to-end flow: `search_restaurants` → `get_menu(R001)` → `add_to_cart(D0001)` → `view_cart` → `preview_order` → `place_order` → `track_order` → `cancel_order`.
@@ -1036,13 +1034,13 @@ For each intent:
 | **M1.3** | Per-user cart & order isolation | `cart_service`, `order_service`, `deps.py` | Integration & Security: User A & B cannot view/modify/cancel each other's carts, previews, orders, or chats |
 | **M1.4** | `POST /api/eval/token` (`veg`, `jain`, `eggetarian`, `nonveg`) | `routes/eval.py`, `auth_service` | Integration: exact request/response schema for all 4 diets; fresh isolated user per call |
 | **M2.1** | Restaurant search + cuisine, veg, price, rating, ETA filters | `catalog_service`, `GET /api/restaurants` | Unit + Integration: filter combinations; closed restaurants flagged; `veg_only` checks matching dishes |
-| **M2.2** | ETA = `prep_minutes` + distance-based travel | `core/geo.py`, `catalog_service` | Unit: Haversine + road factor + prep time sanity; ETA changes with user `lat`/`lng` |
+| **M2.2** | ETA = `prep_minutes` + distance-based travel | `core/geo.py`, `catalog_service` | Unit + Integration: Haversine + `25 km/h` + `ceil`; fastest qualifying dish for discovery, `MAX(prep_minutes)` for cart/order |
 | **M2.3** | Menu retrieval | `GET /api/restaurants/{id}/menu` | Integration: `R001` returns 25 dishes incl. `D0001`; duplicate names preserve distinct IDs |
 | **M2.4** | Cart management | `cart_service`, `/api/cart*` | Integration: add, patch qty, remove, clear, cross-restaurant conflict handling |
 | **M2.5** | Order lifecycle (`PLACED→ACCEPTED→PREPARING→OUT_FOR_DELIVERY→DELIVERED`) | `order_service.sync_order_status` | Unit (fake clock) + Integration: sequential advancement & persisted `order_status_events` |
 | **M2.6** | Closed restaurants block orders | `guardrail_service` | Integration: all 9 closed IDs (`R013`..`R117`) fail on `add_to_cart`, `preview_order`, `place_order` |
 | **M3.1** | All 8 mandatory MCP tools with typed schemas | `mcp_server/tools.py`, `schemas.py` | MCP client test: `list_tools()` matches exact 8 names and Pydantic schemas |
-| **M3.2** | Remote Streamable HTTP at `/mcp` with Bearer auth | `mcp_server/server.py`, `auth_middleware.py` | MCP client test: real `streamablehttp_client` against `/mcp` (no 307); 401 without token |
+| **M3.2** | Remote Streamable HTTP at `/mcp` with Bearer auth | `mcp_server/server.py`, `auth_middleware.py` | MCP client test: real `streamable_http_client` against `/mcp` (no 307); 401 without token |
 | **M3.3** | Per-user MCP isolation | `ContextVar` principal + services | MCP client test: two concurrent tokens cannot cross-read/cancel |
 | **M3.4** | `place_order` requires valid unexpired `confirmation_id` from `preview_order` | `order_service`, `order_confirmations` | Integration & MCP: missing, forged, expired, stale, and replayed confirmations rejected |
 | **M4.1** | Natural-language, multi-turn chat + clarifying questions | `agent/orchestrator.py`, `ChatPanel` | Eval intents #4, #11, #18, #25, #32, #39 + multi-turn follow-up test |
@@ -1094,9 +1092,10 @@ For each intent:
 1. **Foundation & Schema (`[IMPLEMENTED]` — verified on live Neon)**
    - Monorepo (`backend/`, `frontend/`, `api/index.py`, `vercel.json`), 13 SQLAlchemy tables, Alembic `0001_initial_schema`, idempotent `seed.py` (120 restaurants, 3,000 dishes, exact IDs `R001`–`R120`, `D0001`–`D3000`).
 2. **Auth, Guardrails, Commerce API & MCP Server — M1–M3, M5 (`[IMPLEMENTED]` — verified locally & on live Neon)**
-   - `auth_service`, `POST /api/eval/token`, `catalog_service` + ETA, `guardrail_service` (+ allergen alias normalization in `core/geo.py`), `cart_service`, `order_service`, `audit_service`, FastMCP server with exact 8 tools and Bearer middleware (`test_mcp_server.py`: `12/12 PASS`; isolated live MCP confirmation-error probes: `4/4 PASS`; unit/security: `207/207 PASS`).
+   - `auth_service`, `POST /api/eval/token`, `catalog_service` + single-query qualifying-dish ETA, `guardrail_service` (+ allergen alias normalization in `core/geo.py`, fail-closed safety filter), `cart_service`, `order_service`, `audit_service`, FastMCP server with exact 8 tools and Bearer middleware (`test_mcp_server.py`: `12/12 PASS`; `test_catalog_api.py`: `29/29 PASS`; isolated live MCP confirmation-error probes: `4/4 PASS`; independent `/api/eval/token` & 8-tool `/mcp` verification runs: `PASS`; unit/security: `213/213 PASS`).
 3. **Genie Agent & React Web App — M4 (`[IMPLEMENTED]` — verified locally & on live Neon)**
-   - Bounded Gemini orchestrator with per-turn `McpAgentClient` session reuse, structured MCP error propagation to Gemini, stale-preview sanitization (`build_session_message_responses()`), SSE event stream, untrusted-data framing, autonomous `place_order` block, address-provenance gate, and upgraded responsive React + Vite UI with dynamic loading messages (`test_agent_unit.py`: `38/38 PASS`; `test_chat_agent_api.py`: `PASS`; frontend `typecheck` & `build`: exit `0`).
+   - Bounded Gemini orchestrator (`30s` per-call, `52s` turn deadline) with per-turn `McpAgentClient` session reuse, structured MCP error propagation to Gemini, stale-preview sanitization (`build_session_message_responses()`), SSE event stream, untrusted-data framing, autonomous `place_order` block, address-provenance gate, and upgraded responsive React + Vite UI with dynamic loading messages, sanitized allow-listed MCP argument chips (`ToolActivityFeed.tsx`), and `Profile & Food Preferences` drawer (`test_agent_unit.py`: `38/38 PASS`; `test_chat_agent_api.py`: `PASS`; frontend `typecheck` & `build`: exit `0`).
 4. **M6 Evaluation & Pending Release (`[M6 IMPLEMENTED — DEPLOYMENT PENDING]`)**
    - `eval/run_eval.py` executed live across separate runs: Run 1 (`45/56`), Retry-11 (`8/11`), and Run 2 (`23/56`, `429` quota exhaustion at `INT-21`; `13m12s` with `QueuePool`, `INT-01` passed in `12.1s`), all with `0` functional failures and `0` security violations (`README.md` updated).
-   - **Remaining:** Commit & push latest working tree to GitHub, deploy to Vercel (`sin1`), smoke-test `GET /api/health`, `POST /api/eval/token`, `/mcp` (no `307`, 8 tools), and run a clean single-pass full evaluation after Gemini quota reset (or with a paid-tier key).
+   - **Git & Release Status:** Commit `0f52967` is pushed to `origin/main` (`https://github.com/khaiz07/Twiggy-Genie.git`). The subsequent local changes (qualifying-dish ETA search, `ToolActivityFeed` arg chips, `Profile & Food Preferences` label, `AuthModal` hero copy, and these `README.md` / `ARCHITECTURE.md` corrections) are **uncommitted locally**.
+   - **Remaining:** Review and commit/push local changes, deploy to Vercel (`sin1`), smoke-test `GET /api/health`, `POST /api/eval/token`, `/mcp` (no `307`, 8 tools), and run a clean single-pass full evaluation after Gemini quota reset (or with a paid-tier key).

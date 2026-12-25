@@ -12,23 +12,31 @@ from backend.app.core.errors import (
     AuthExpiredError,
     AuthInvalidError,
     EmailAlreadyExistsError,
+    ResetTokenAlreadyUsedError,
+    ResetTokenExpiredError,
+    ResetTokenInvalidError,
 )
 from backend.app.core.geo import get_city_centroid
 from backend.app.core.principal import Principal
 from backend.app.core.security import (
     generate_bearer_token,
+    generate_password_reset_token,
     hash_password,
     hash_token,
     verify_password,
 )
 from backend.app.models.cart import Cart
 from backend.app.models.order import OrderConfirmation
-from backend.app.models.user import AuthToken, User
+from backend.app.models.user import AuthToken, PasswordResetToken, User
 from backend.app.schemas.auth import (
     EvalTokenRequest,
+    ForgotPasswordRequest,
+    ForgotPasswordResponse,
     LoginRequest,
     ProfileUpdateRequest,
     RegisterRequest,
+    ResetPasswordRequest,
+    ResetPasswordResponse,
 )
 
 
@@ -337,3 +345,144 @@ def update_user_profile(
     session.commit()
     session.refresh(user)
     return user
+
+
+def request_password_reset(
+    session: Session,
+    payload: ForgotPasswordRequest,
+    *,
+    now: datetime | None = None,
+) -> ForgotPasswordResponse:
+    """Create a 15-minute single-use demo password reset token (SHA-256 hash stored only).
+
+    No email is sent in demo mode. For unknown emails or eval accounts without a
+    password, returns a neutral response with no token created.
+    """
+    settings = get_settings()
+    ttl_minutes = settings.password_reset_ttl_minutes
+    ts = _ensure_utc(now) if now is not None else _utcnow()
+
+    user = session.execute(
+        select(User).where(
+            User.email == payload.email,
+            User.is_eval_user.is_(False),
+            User.password_hash.is_not(None),
+        )
+    ).scalar_one_or_none()
+
+    if user is None:
+        return ForgotPasswordResponse(
+            demo_mode=True,
+            message=(
+                "If an account exists for that email address, a demo reset link "
+                "is displayed below. No email was sent."
+            ),
+            expires_in_minutes=ttl_minutes,
+            expires_at=None,
+            reset_token=None,
+            reset_link=None,
+        )
+
+    # Invalidate any prior unused reset links for this user so only the newest works.
+    session.execute(
+        update(PasswordResetToken)
+        .where(
+            PasswordResetToken.user_id == user.id,
+            PasswordResetToken.used_at.is_(None),
+            PasswordResetToken.invalidated_at.is_(None),
+        )
+        .values(invalidated_at=ts)
+    )
+
+    raw_token = generate_password_reset_token()
+    expires_at = ts + timedelta(minutes=ttl_minutes)
+    reset_record = PasswordResetToken(
+        user_id=user.id,
+        token_hash=hash_token(raw_token),
+        expires_at=expires_at,
+    )
+    session.add(reset_record)
+    session.commit()
+
+    return ForgotPasswordResponse(
+        demo_mode=True,
+        message=(
+            "Demo mode: No email was sent. Use the reset link below within "
+            f"{ttl_minutes} minutes to set a new password."
+        ),
+        expires_in_minutes=ttl_minutes,
+        expires_at=expires_at,
+        reset_token=raw_token,
+        reset_link=f"/?reset_token={raw_token}",
+    )
+
+
+def reset_password_with_token(
+    session: Session,
+    payload: ResetPasswordRequest,
+    *,
+    now: datetime | None = None,
+) -> ResetPasswordResponse:
+    """Atomically verify a single-use reset token and update the user's Argon2id password hash."""
+    ts = _ensure_utc(now) if now is not None else _utcnow()
+    digest = hash_token(payload.token)
+
+    reset_record = session.execute(
+        select(PasswordResetToken)
+        .where(PasswordResetToken.token_hash == digest)
+        .with_for_update()
+    ).scalar_one_or_none()
+
+    if reset_record is None:
+        raise ResetTokenInvalidError()
+
+    if reset_record.used_at is not None:
+        raise ResetTokenAlreadyUsedError()
+
+    if reset_record.invalidated_at is not None:
+        raise ResetTokenInvalidError(
+            "This password reset link is no longer valid. Please request a new one."
+        )
+
+    if _ensure_utc(reset_record.expires_at) <= ts:
+        raise ResetTokenExpiredError()
+
+    user = session.execute(
+        select(User).where(User.id == reset_record.user_id).with_for_update()
+    ).scalar_one_or_none()
+    if user is None or user.is_eval_user:
+        raise ResetTokenInvalidError()
+
+    # Atomic single-use consumption prevents concurrent replay races.
+    consume_res = session.execute(
+        update(PasswordResetToken)
+        .where(
+            PasswordResetToken.id == reset_record.id,
+            PasswordResetToken.used_at.is_(None),
+            PasswordResetToken.invalidated_at.is_(None),
+        )
+        .values(used_at=ts)
+    )
+    if consume_res.rowcount != 1:
+        session.rollback()
+        raise ResetTokenAlreadyUsedError()
+
+    # Invalidate any other outstanding reset tokens for this user.
+    session.execute(
+        update(PasswordResetToken)
+        .where(
+            PasswordResetToken.user_id == user.id,
+            PasswordResetToken.id != reset_record.id,
+            PasswordResetToken.used_at.is_(None),
+            PasswordResetToken.invalidated_at.is_(None),
+        )
+        .values(invalidated_at=ts)
+    )
+
+    user.password_hash = hash_password(payload.new_password)
+    session.commit()
+
+    return ResetPasswordResponse(
+        ok=True,
+        message="Your password has been updated successfully. You can now sign in with your new password.",
+    )

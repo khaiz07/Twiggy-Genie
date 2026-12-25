@@ -211,3 +211,49 @@ class OrderCancelResponse(BaseModel):
     reason: str | None = None
     refund_amount: int
     timeline: list[OrderStatusEventView]
+
+
+class OrderPaymentSummary(BaseModel):
+    payment_id: uuid.UUID
+    method: str
+    provider_label: str
+    status: str
+    amount: int
+    currency: str
+    transaction_ref: str | None = None
+    completed_at: datetime | None = None
+
+
+class OrderHistoryItemResponse(BaseModel):
+    id: uuid.UUID
+    order_number: str
+    status: str
+    restaurant_id: str
+    restaurant_name: str
+    restaurant_cuisine: str | None = None
+    restaurant_city: str | None = None
+    address_source: str
+    delivery_address: str
+    items: list[OrderItemResponse]
+    item_count: int
+    subtotal_amount: int
+    delivery_fee: int
+    tax_amount: int
+    total_amount: int
+    prep_minutes: int
+    travel_minutes: int
+    eta_minutes: int
+    placed_at: datetime
+    cancelled_at: datetime | None = None
+    cancel_reason: str | None = None
+    updated_at: datetime
+    payment: OrderPaymentSummary | None = None
+
+
+class OrderHistoryResponse(BaseModel):
+    orders: list[OrderHistoryItemResponse]
+    total: int
+    page: int
+    page_size: int
+    total_pages: int
+    has_more: bool

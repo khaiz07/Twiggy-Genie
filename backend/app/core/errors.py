@@ -62,6 +62,33 @@ class EmailAlreadyExistsError(AppError):
         )
 
 
+class ResetTokenInvalidError(AppError):
+    def __init__(self, message: str = "Invalid password reset link.") -> None:
+        super().__init__(
+            code="RESET_TOKEN_INVALID",
+            message=message,
+            status_code=400,
+        )
+
+
+class ResetTokenExpiredError(AppError):
+    def __init__(self, message: str = "This password reset link has expired. Please request a new one.") -> None:
+        super().__init__(
+            code="RESET_TOKEN_EXPIRED",
+            message=message,
+            status_code=410,
+        )
+
+
+class ResetTokenAlreadyUsedError(AppError):
+    def __init__(self, message: str = "This password reset link has already been used.") -> None:
+        super().__init__(
+            code="RESET_TOKEN_ALREADY_USED",
+            message=message,
+            status_code=409,
+        )
+
+
 class ValidationDomainError(AppError):
     def __init__(
         self,
@@ -281,6 +308,36 @@ class OrderNotCancellableError(AppError):
     ) -> None:
         super().__init__(
             code="ORDER_NOT_CANCELLABLE",
+            message=message,
+            status_code=409,
+            details=details,
+        )
+
+
+class PaymentAlreadyProcessedError(AppError):
+    def __init__(
+        self,
+        message: str = "This demo payment has already been finalized.",
+        *,
+        details: dict[str, Any] | None = None,
+    ) -> None:
+        super().__init__(
+            code="PAYMENT_ALREADY_PROCESSED",
+            message=message,
+            status_code=409,
+            details=details,
+        )
+
+
+class PaymentOrderFailedError(AppError):
+    def __init__(
+        self,
+        message: str = "Demo payment succeeded, but order placement could not be completed. No order was confirmed and no real money was charged.",
+        *,
+        details: dict[str, Any] | None = None,
+    ) -> None:
+        super().__init__(
+            code="PAYMENT_SUCCEEDED_ORDER_FAILED",
             message=message,
             status_code=409,
             details=details,

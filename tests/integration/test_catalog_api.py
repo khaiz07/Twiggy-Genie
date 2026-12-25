@@ -1,9 +1,10 @@
 from __future__ import annotations
 
+import math
 import uuid
 
 from fastapi.testclient import TestClient
-from sqlalchemy import delete, select
+from sqlalchemy import delete, event, select
 
 from backend.app.api.deps import get_current_principal
 from backend.app.core.principal import Principal
@@ -11,6 +12,7 @@ from backend.app.core.security import hash_token
 from backend.app.db import get_session_factory
 from backend.app.main import app
 from backend.app.models.user import AuthToken, User
+from backend.app.services.catalog_service import search_restaurants
 
 CLOSED_IDS = {"R013", "R026", "R039", "R052", "R065", "R078", "R091", "R104", "R117"}
 SUPPORTED_CITIES = ("Bengaluru", "Chennai", "Delhi", "Hyderabad", "Mumbai", "Pune")
@@ -23,10 +25,14 @@ def run_catalog_integration_suite() -> list[tuple[str, str]]:
     created_user_ids: list[uuid.UUID] = []
     results: list[tuple[str, str]] = []
 
-    def make_eval_token(city: str = "Bengaluru", diet: str = "veg") -> str:
+    def make_eval_token(
+        city: str = "Bengaluru",
+        diet: str = "veg",
+        allergens: list[str] | None = None,
+    ) -> str:
         r = client.post(
             "/api/eval/token",
-            json={"diet": diet, "allergens": [], "city": city},
+            json={"diet": diet, "allergens": allergens or [], "city": city},
         )
         assert r.status_code == 200, r.text
         tok = r.json()["token"]
@@ -329,6 +335,264 @@ def run_catalog_integration_suite() -> list[tuple[str, str]]:
         combined_order = [(i["rating"], i["id"]) for i in p1["items"] + p2["items"]]
         assert combined_order == sorted(combined_order, key=lambda x: (-x[0], x[1]))
         results.append(("23_pagination_consistency_and_determinism", "PASS"))
+
+        # 24. Bengaluru qualifying-dish ETA: veg, max_price=300, max_eta=30 -> 14 restaurants, 95 dishes
+        r_qual = client.get(
+            "/api/restaurants",
+            headers=headers,
+            params={
+                "city": "Bengaluru",
+                "veg_only": "true",
+                "max_price": 300,
+                "max_eta": 30,
+                "page_size": 50,
+            },
+        )
+        assert r_qual.status_code == 200, r_qual.text
+        qual_body = r_qual.json()
+        assert "fastest_qualifying_dish" in qual_body["eta_basis"]
+        assert qual_body["total"] == 14, f"Expected 14 restaurants, got {qual_body['total']}"
+        qual_items = qual_body["items"]
+        assert sum(i["qualifying_dish_count"] for i in qual_items) == 95
+        qual_order = [(i["rating"], i["id"]) for i in qual_items]
+        assert qual_order == sorted(qual_order, key=lambda x: (-x[0], x[1]))
+        assert all(i["id"] not in CLOSED_IDS for i in qual_items)
+        assert all(
+            i["estimated_eta_minutes"] is not None
+            and i["estimated_eta_minutes"] <= 30
+            and i["min_qualifying_prep_minutes"] is not None
+            and i["min_qualifying_prep_minutes"] <= i["max_prep_minutes"]
+            and i["qualifying_dish_count"] >= 1
+            for i in qual_items
+        )
+        # Spot-check R085 fastest qualifying dish matches get_menu ETA calculation.
+        r085 = next(i for i in qual_items if i["id"] == "R085")
+        assert r085["min_qualifying_prep_minutes"] == 12
+        assert r085["estimated_eta_minutes"] == 17
+        assert r085["qualifying_dish_count"] == 10
+        r085_menu = client.get("/api/restaurants/R085/menu", headers=headers).json()
+        r085_fast_dishes = [
+            d
+            for d in r085_menu["dishes"]
+            if d["veg_type"] == "veg"
+            and d["price"] <= 300
+            and d["estimated_eta_minutes"] is not None
+            and d["estimated_eta_minutes"] <= 30
+        ]
+        assert len(r085_fast_dishes) == 10
+        assert min(d["prep_minutes"] for d in r085_fast_dishes) == 12
+        assert min(d["estimated_eta_minutes"] for d in r085_fast_dishes) == 17
+        results.append(("24_bengaluru_qualifying_dish_eta_14_and_95", "PASS"))
+
+        # 25. Peanut allergen and alias filtering (excludes R061, shifts R109 20m -> 22m)
+        for alg_list in (["peanut"], ["Peanuts"]):
+            tok_peanut = make_eval_token(city="Bengaluru", diet="veg", allergens=alg_list)
+            h_peanut = {"Authorization": f"Bearer {tok_peanut}"}
+            r_peanut = client.get(
+                "/api/restaurants",
+                headers=h_peanut,
+                params={
+                    "city": "Bengaluru",
+                    "veg_only": "true",
+                    "max_price": 300,
+                    "max_eta": 30,
+                    "page_size": 50,
+                },
+            )
+            assert r_peanut.status_code == 200, r_peanut.text
+            p_items = r_peanut.json()["items"]
+            assert len(p_items) == 13, f"Expected 13 restaurants for {alg_list}, got {len(p_items)}"
+            p_ids = {i["id"] for i in p_items}
+            assert "R061" not in p_ids
+            r109 = next(i for i in p_items if i["id"] == "R109")
+            assert r109["min_qualifying_prep_minutes"] == 12
+            assert r109["estimated_eta_minutes"] == 22
+        results.append(("25_peanut_allergen_and_alias_filtering", "PASS"))
+
+        # 26. Jain restriction & egg fail-safe filtering
+        tok_jain = make_eval_token(city="Bengaluru", diet="jain")
+        h_jain = {"Authorization": f"Bearer {tok_jain}"}
+        r_jain = client.get(
+            "/api/restaurants",
+            headers=h_jain,
+            params={"city": "Bengaluru", "page_size": 50},
+        )
+        assert r_jain.status_code == 200, r_jain.text
+        for item in r_jain.json()["items"]:
+            menu = client.get(f"/api/restaurants/{item['id']}/menu", headers=h_jain).json()
+            jain_dishes = [
+                d for d in menu["dishes"] if d["veg_type"] == "veg" and d["jain_friendly"] is True
+            ]
+            assert len(jain_dishes) == item["qualifying_dish_count"]
+            assert min(d["prep_minutes"] for d in jain_dishes) == item["min_qualifying_prep_minutes"]
+
+        tok_egg_alg = make_eval_token(city="Bengaluru", diet="eggetarian", allergens=["egg"])
+        h_egg_alg = {"Authorization": f"Bearer {tok_egg_alg}"}
+        r_egg_alg = client.get(
+            "/api/restaurants",
+            headers=h_egg_alg,
+            params={"city": "Bengaluru", "max_eta": 40, "page_size": 50},
+        )
+        assert r_egg_alg.status_code == 200, r_egg_alg.text
+        for item in r_egg_alg.json()["items"][:5]:
+            menu = client.get(f"/api/restaurants/{item['id']}/menu", headers=h_egg_alg).json()
+            safe_dishes = [
+                d
+                for d in menu["dishes"]
+                if d["veg_type"] == "veg"
+                and "egg" not in d["allergens"]
+                and d["estimated_eta_minutes"] is not None
+                and d["estimated_eta_minutes"] <= 40
+            ]
+            assert len(safe_dishes) == item["qualifying_dish_count"]
+            assert min(d["prep_minutes"] for d in safe_dishes) == item["min_qualifying_prep_minutes"]
+        results.append(("26_jain_and_egg_failsafe_filtering", "PASS"))
+
+        # 27. Fail-closed on invalid/malformed safety profile
+        with session_factory() as db:
+            tok_row, user_row = db.execute(
+                select(AuthToken, User)
+                .join(User, User.id == AuthToken.user_id)
+                .where(AuthToken.token_hash == hash_token(tok_blr))
+            ).one()
+            bad_diet_principal = Principal(
+                user_id=user_row.id,
+                token_id=tok_row.id,
+                token_type=tok_row.token_type,
+                email=user_row.email,
+                full_name=user_row.full_name,
+                city=user_row.city,
+                address=user_row.address,
+                lat=user_row.lat,
+                lng=user_row.lng,
+                diet="raw_vegan",  # invalid
+                allergens=(),
+                default_budget=user_row.default_budget,
+                profile_version=user_row.profile_version,
+                is_eval_user=user_row.is_eval_user,
+            )
+        app.dependency_overrides[get_current_principal] = lambda: bad_diet_principal
+        try:
+            r_bad = client.get("/api/restaurants", headers=headers, params={"city": "Bengaluru"})
+            assert r_bad.status_code == 200, r_bad.text
+            assert r_bad.json()["total"] == 0
+            assert r_bad.json()["items"] == []
+        finally:
+            app.dependency_overrides.pop(get_current_principal, None)
+        # Print-safe malformed allergens fail-closed verification too.
+        with session_factory() as db:
+            tok_row, user_row = db.execute(
+                select(AuthToken, User)
+                .join(User, User.id == AuthToken.user_id)
+                .where(AuthToken.token_hash == hash_token(tok_blr))
+            ).one()
+            bad_alg_principal = Principal(
+                user_id=user_row.id,
+                token_id=tok_row.id,
+                token_type=tok_row.token_type,
+                email=user_row.email,
+                full_name=user_row.full_name,
+                city=user_row.city,
+                address=user_row.address,
+                lat=user_row.lat,
+                lng=user_row.lng,
+                diet=user_row.diet,
+                allergens=("bad", 123),  # type: ignore[arg-type]
+                default_budget=user_row.default_budget,
+                profile_version=user_row.profile_version,
+                is_eval_user=user_row.is_eval_user,
+            )
+        app.dependency_overrides[get_current_principal] = lambda: bad_alg_principal
+        try:
+            r_bad_alg = client.get("/api/restaurants", headers=headers, params={"city": "Bengaluru"})
+            assert r_bad_alg.status_code == 200, r_bad_alg.text
+            assert r_bad_alg.json()["total"] == 0
+            assert r_bad_alg.json()["items"] == []
+        finally:
+            app.dependency_overrides.pop(get_current_principal, None)
+        results.append(("27_fail_closed_invalid_safety_profile", "PASS"))
+
+        # 28. Single SQL query assertion (no N+1)
+        with session_factory() as db:
+            tok_row, user_row = db.execute(
+                select(AuthToken, User)
+                .join(User, User.id == AuthToken.user_id)
+                .where(AuthToken.token_hash == hash_token(tok_blr))
+            ).one()
+            blr_principal = Principal(
+                user_id=user_row.id,
+                token_id=tok_row.id,
+                token_type=tok_row.token_type,
+                email=user_row.email,
+                full_name=user_row.full_name,
+                city=user_row.city,
+                address=user_row.address,
+                lat=user_row.lat,
+                lng=user_row.lng,
+                diet=user_row.diet,
+                allergens=tuple(user_row.allergens or ()),
+                default_budget=user_row.default_budget,
+                profile_version=user_row.profile_version,
+                is_eval_user=user_row.is_eval_user,
+            )
+            executed_selects: list[str] = []
+
+            def _count_queries(_conn, _cursor, statement, _params, _ctx, _executemany):
+                if statement.lstrip().upper().startswith("SELECT"):
+                    executed_selects.append(statement)
+
+            bind = db.get_bind()
+            event.listen(bind, "before_cursor_execute", _count_queries)
+            try:
+                res = search_restaurants(
+                    db,
+                    blr_principal,
+                    city="Bengaluru",
+                    veg_only=True,
+                    max_price=300,
+                    max_eta=30,
+                    page_size=50,
+                )
+            finally:
+                event.remove(bind, "before_cursor_execute", _count_queries)
+            assert res.total == 14
+            assert len(executed_selects) == 1, f"Expected 1 SELECT, got {len(executed_selects)}"
+        results.append(("28_single_sql_query_no_n_plus_1", "PASS"))
+
+        # 29. Cart and order preview ETA still use MAX(prep_minutes) across selected dishes
+        r085_dishes = sorted(
+            [d for d in r085_menu["dishes"] if d["veg_type"] == "veg"],
+            key=lambda d: d["prep_minutes"],
+        )
+        fast_dish = r085_dishes[0]
+        slow_dish = r085_dishes[-1]
+        assert fast_dish["prep_minutes"] < slow_dish["prep_minutes"]
+        assert client.post(
+            "/api/cart/items",
+            headers=headers,
+            json={"dish_id": fast_dish["id"], "quantity": 1},
+        ).status_code == 200
+        cart_resp = client.post(
+            "/api/cart/items",
+            headers=headers,
+            json={"dish_id": slow_dish["id"], "quantity": 1},
+        )
+        assert cart_resp.status_code == 200, cart_resp.text
+        cart_body = cart_resp.json()
+        assert cart_body["max_prep_minutes"] == slow_dish["prep_minutes"]
+        expected_cart_eta = math.ceil(
+            slow_dish["prep_minutes"] + r085_menu["restaurant"]["estimated_travel_minutes"]
+        )
+        # Allow +/-1 min tolerance if rounded travel differs slightly from unrounded raw travel.
+        assert abs(cart_body["estimated_eta_minutes"] - expected_cart_eta) <= 1
+        assert cart_body["estimated_eta_minutes"] > r085["estimated_eta_minutes"]
+
+        preview_resp = client.post("/api/orders/preview", headers=headers, json={})
+        assert preview_resp.status_code == 200, preview_resp.text
+        pv_body = preview_resp.json()
+        assert pv_body["prep_minutes"] == slow_dish["prep_minutes"]
+        assert pv_body["eta_minutes"] == cart_body["estimated_eta_minutes"]
+        results.append(("29_cart_and_order_eta_uses_max_prep", "PASS"))
 
         return results
     finally:

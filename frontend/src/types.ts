@@ -193,3 +193,97 @@ export interface UiActionPayload {
   order_id?: string;
   reason?: string;
 }
+
+export type OrderHistoryFilter = "ALL" | "DELIVERED" | "CANCELLED";
+
+export interface OrderHistoryDishItem {
+  dish_id: string;
+  dish_name: string;
+  unit_price: number;
+  quantity: number;
+  line_total: number;
+}
+
+export interface OrderPaymentSummary {
+  payment_id: string;
+  method: DemoPaymentMethod | string;
+  provider_label: string;
+  status: "PENDING" | "SUCCEEDED" | "FAILED" | "CANCELLED" | string;
+  amount: number;
+  currency: string;
+  transaction_ref?: string | null;
+  completed_at?: string | null;
+}
+
+export interface OrderHistoryItem {
+  id: string;
+  order_number: string;
+  status: string;
+  restaurant_id: string;
+  restaurant_name: string;
+  restaurant_cuisine?: string | null;
+  restaurant_city?: string | null;
+  address_source: string;
+  delivery_address: string;
+  items: OrderHistoryDishItem[];
+  item_count: number;
+  subtotal_amount: number;
+  delivery_fee: number;
+  tax_amount: number;
+  total_amount: number;
+  prep_minutes: number;
+  travel_minutes: number;
+  eta_minutes: number;
+  placed_at: string;
+  cancelled_at?: string | null;
+  cancel_reason?: string | null;
+  updated_at: string;
+  payment?: OrderPaymentSummary | null;
+}
+
+export interface OrderHistoryResponse {
+  orders: OrderHistoryItem[];
+  total: number;
+  page: number;
+  page_size: number;
+  total_pages: number;
+  has_more: boolean;
+}
+
+export type DemoPaymentMethod = "upi" | "card" | "netbanking" | "cod";
+
+export interface DemoPaymentRecord {
+  id: string;
+  transaction_ref: string;
+  method: DemoPaymentMethod | string;
+  provider_label: string;
+  amount: number;
+  currency: string;
+  status: "PENDING" | "SUCCEEDED" | "FAILED" | "CANCELLED" | string;
+  order_id?: string | null;
+  failure_reason?: string | null;
+  demo_mode: boolean;
+  created_at: string;
+  completed_at?: string | null;
+}
+
+export interface ConfirmDemoPaymentResponse {
+  payment: DemoPaymentRecord;
+  order: (OrderPlacedData & {
+    address_source?: string;
+    subtotal_amount: number;
+    delivery_fee: number;
+    tax_amount: number;
+    prep_minutes: number;
+    travel_minutes: number;
+    items: Array<{
+      dish_id: string;
+      dish_name: string;
+      unit_price: number;
+      quantity: number;
+      line_total: number;
+    }>;
+  }) | null;
+  already_processed: boolean;
+  demo_mode: boolean;
+}

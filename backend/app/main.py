@@ -17,6 +17,7 @@ from backend.app.api.routes import chat as chat_routes
 from backend.app.api.routes import eval as eval_routes
 from backend.app.api.routes import health as health_routes
 from backend.app.api.routes import orders as orders_routes
+from backend.app.api.routes import payments as payments_routes
 from backend.app.config import get_settings
 from backend.app.core.errors import AppError, build_error_payload
 from backend.app.mcp_server.server import McpLifecycleManager
@@ -144,6 +145,7 @@ def create_app(*, mcp_allowed_hosts: list[str] | None = None) -> FastAPI:
     app.include_router(catalog_routes.router)
     app.include_router(cart_routes.router)
     app.include_router(orders_routes.router)
+    app.include_router(payments_routes.router)
     app.include_router(chat_routes.router)
     return app
 

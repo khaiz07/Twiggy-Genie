@@ -142,7 +142,7 @@ export default function OrderPreviewCard({
               disabled={busy}
               onClick={() => onConfirm(true)}
             >
-              {busy ? "Placing..." : `Confirm ₹${reconfirmTotal} Order`}
+              {busy ? "Opening..." : `Proceed to Payment (₹${reconfirmTotal})`}
             </button>
             <button type="button" className="btn-ghost" disabled={busy} onClick={handleCancelReconfirm}>
               Cancel
@@ -157,7 +157,7 @@ export default function OrderPreviewCard({
             disabled={busy}
             onClick={handleInitialConfirm}
           >
-            {busy ? "Checking..." : "Confirm Order"}
+            {busy ? "Checking..." : "Proceed to Payment"}
           </button>
           <button type="button" className="btn-ghost" disabled={busy} onClick={handleDismiss}>
             Dismiss

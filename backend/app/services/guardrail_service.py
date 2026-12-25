@@ -116,6 +116,39 @@ class InjectionTelemetryResult:
     matched_patterns: tuple[str, ...]
 
 
+@dataclass(frozen=True, slots=True)
+class UserSafetyFilter:
+    """Normalized, fail-closed dietary and allergen filter derived from a user profile."""
+
+    diet: str
+    allowed_veg_types: frozenset[str]
+    requires_jain: bool
+    allergens: tuple[str, ...]
+    exclude_egg_veg_type: bool
+
+
+def resolve_user_safety_filter(
+    user_diet: Any,
+    user_allergens: Any,
+) -> UserSafetyFilter | None:
+    """Normalize user safety preferences for catalog filtering, failing closed on bad data.
+
+    Returns `None` if `user_diet` is missing/unsupported or `user_allergens` is malformed
+    so callers never silently widen search results.
+    """
+    norm_diet = _safe_normalize_diet_value(user_diet)
+    norm_allergens, alg_err = _safe_normalize_allergen_collection(user_allergens)
+    if norm_diet is None or alg_err is not None or norm_allergens is None:
+        return None
+    return UserSafetyFilter(
+        diet=norm_diet,
+        allowed_veg_types=DIET_ALLOWED_VEG_TYPES[norm_diet],
+        requires_jain=(norm_diet == "jain"),
+        allergens=norm_allergens,
+        exclude_egg_veg_type=("egg" in norm_allergens),
+    )
+
+
 def _safe_normalize_diet_value(value: Any) -> str | None:
     if not isinstance(value, str):
         return None

@@ -83,6 +83,7 @@ class Settings(BaseSettings):
     # Auth & Token TTLs
     token_ttl_days_session: int = Field(default=7, ge=1, le=90)
     token_ttl_hours_eval: int = Field(default=24, ge=1, le=168)
+    password_reset_ttl_minutes: int = Field(default=15, ge=1, le=60)
 
     # Commerce rules (approved Phase 1 decisions)
     confirmation_ttl_seconds: int = Field(default=300, ge=30, le=3600)

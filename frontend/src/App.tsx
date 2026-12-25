@@ -3,10 +3,12 @@ import { ApiError, api, getStoredToken, setStoredToken, streamChatMessage } from
 import AuthModal from "./components/AuthModal";
 import CartPanel from "./components/CartPanel";
 import ChatPanel from "./components/ChatPanel";
+import DemoPaymentModal from "./components/DemoPaymentModal";
 import {
   BrandLogoIcon,
   CartIcon,
   ChatIcon,
+  HistoryIcon,
   LogOutIcon,
   MapPinIcon,
   PlusIcon,
@@ -14,6 +16,7 @@ import {
   SparkleIcon,
   UserIcon,
 } from "./components/Icons";
+import OrderHistoryDrawer from "./components/OrderHistoryDrawer";
 import OrderTracker from "./components/OrderTracker";
 import ProfileDrawer from "./components/ProfileDrawer";
 import ToolActivityFeed from "./components/ToolActivityFeed";
@@ -155,6 +158,12 @@ export default function App() {
   const [profile, setProfile] = useState<UserProfile | null>(null);
   const [initializing, setInitializing] = useState(true);
   const [showProfile, setShowProfile] = useState(false);
+  const [showOrderHistory, setShowOrderHistory] = useState(false);
+  const [orderHistoryRefreshKey, setOrderHistoryRefreshKey] = useState(0);
+  const [paymentContext, setPaymentContext] = useState<{
+    preview: OrderPreviewResponse;
+    highValueConfirmed: boolean;
+  } | null>(null);
   const [mobilePane, setMobilePane] = useState<"chat" | "side">("chat");
 
   const [sessions, setSessions] = useState<ChatSession[]>([]);
@@ -333,6 +342,10 @@ export default function App() {
     setReconfirm(null);
     setActiveReconfirmMsgId(null);
     setActiveOrder(null);
+    setShowOrderHistory(false);
+    setShowProfile(false);
+    setOrderHistoryRefreshKey(0);
+    setPaymentContext(null);
     setErrorBanner(null);
     setStreamingStatus(DEFAULT_THINKING_MESSAGE);
     setMobilePane("chat");
@@ -424,6 +437,7 @@ export default function App() {
           setActiveReconfirmMsgId(null);
         } else if (evt.event === "order_placed") {
           setActiveOrder(placedToTracking(evt.data as unknown as OrderPlacedData));
+          setOrderHistoryRefreshKey((k) => k + 1);
           setActivePreview(null);
           setActivePreviewMsgId(null);
           setReconfirm(null);
@@ -451,6 +465,7 @@ export default function App() {
               ? { ...prev, status: c.status, cancelled_at: c.cancelled_at, cancel_reason: c.reason, timeline: c.timeline }
               : prev
           );
+          setOrderHistoryRefreshKey((k) => k + 1);
         } else if (evt.event === "assistant_message") {
           const text = String(evt.data.text || "");
           if (text) {
@@ -590,35 +605,64 @@ export default function App() {
           <span className="brand-mark">
             <BrandLogoIcon size={19} />
           </span>
-          <strong className="brand-title">Twiggy Genie</strong>
-          <div className="topbar-pills">
-            <span className="pill subtle">
-              <MapPinIcon size={11} />
-              {profile.city}
-            </span>
-            <span className={dietPillClass(profile.diet)}>{profile.diet}</span>
-            {profile.allergens.length > 0 ? (
-              <span className="pill warn">
-                <ShieldCheckIcon size={11} />
-                No: {profile.allergens.map((a) => a.replace(/_/g, " ")).join(", ")}
-              </span>
-            ) : (
-              <span className="pill subtle">Allergens: none</span>
-            )}
-            {profile.default_budget !== null && (
-              <span className="pill subtle">Budget: ₹{profile.default_budget}</span>
-            )}
+          <div className="brand-stack">
+            <strong className="brand-title">Twiggy Genie</strong>
+            <span className="brand-sub">AI Dining Concierge</span>
           </div>
         </div>
 
+        <div className="profile-strip" aria-label="Active profile preferences">
+          <span className="strip-item">
+            <MapPinIcon size={12} />
+            <span>{profile.city}</span>
+          </span>
+          <span className="strip-divider" aria-hidden="true" />
+          <span className={dietPillClass(profile.diet)}>{profile.diet}</span>
+          <span className="strip-divider" aria-hidden="true" />
+          {profile.allergens.length > 0 ? (
+            <span className="pill warn">
+              <ShieldCheckIcon size={11} />
+              No: {profile.allergens.map((a) => a.replace(/_/g, " ")).join(", ")}
+            </span>
+          ) : (
+            <span className="strip-item muted">
+              <ShieldCheckIcon size={12} />
+              <span>No allergen blocks</span>
+            </span>
+          )}
+          {profile.default_budget !== null && (
+            <>
+              <span className="strip-divider" aria-hidden="true" />
+              <span className="strip-item">
+                <span className="muted">Budget</span>
+                <strong>₹{profile.default_budget}</strong>
+              </span>
+            </>
+          )}
+        </div>
+
         <div className="topbar-actions">
-          <button type="button" className="btn-ghost small" onClick={() => setShowProfile(true)}>
-            <UserIcon size={14} />
-            Profile
+          <button
+            type="button"
+            className={`nav-pill-btn ${showOrderHistory ? "is-active" : ""}`}
+            aria-pressed={showOrderHistory}
+            onClick={() => setShowOrderHistory(true)}
+          >
+            <HistoryIcon size={14} />
+            <span className="nav-btn-label">Order History</span>
           </button>
-          <button type="button" className="btn-ghost small" onClick={handleLogout}>
+          <button
+            type="button"
+            className={`nav-pill-btn ${showProfile ? "is-active" : ""}`}
+            aria-pressed={showProfile}
+            onClick={() => setShowProfile(true)}
+          >
+            <UserIcon size={14} />
+            <span className="nav-btn-label">Profile</span>
+          </button>
+          <button type="button" className="nav-pill-btn nav-signout" onClick={handleLogout}>
             <LogOutIcon size={14} />
-            Sign Out
+            <span className="nav-btn-label">Sign Out</span>
           </button>
         </div>
       </header>
@@ -641,23 +685,33 @@ export default function App() {
           Cart &amp; Activity
           {cartItemCount > 0 && <span className="count-badge">{cartItemCount}</span>}
         </button>
+        <button
+          type="button"
+          className={showOrderHistory ? "active" : ""}
+          onClick={() => setShowOrderHistory(true)}
+        >
+          <HistoryIcon size={14} />
+          History
+        </button>
       </nav>
 
       <main className="workspace">
         <aside className="history-sidebar" aria-label="Chat history">
+          <button
+            type="button"
+            className="new-chat-cta"
+            disabled={streaming}
+            onClick={handleNewSession}
+          >
+            <PlusIcon size={15} />
+            <span>New Conversation</span>
+          </button>
+
           <div className="history-head">
             <span className="history-title">Conversations</span>
-            <button
-              type="button"
-              className="btn-primary"
-              style={{ padding: "0.38rem 0.68rem", fontSize: "0.78rem" }}
-              disabled={streaming}
-              onClick={handleNewSession}
-            >
-              <PlusIcon size={13} />
-              New
-            </button>
+            <span className="history-count">{sessions.length}</span>
           </div>
+
           <div className="history-list">
             {sessions.map((s) => (
               <button
@@ -666,13 +720,32 @@ export default function App() {
                 className={`session-item ${s.id === activeSessionId ? "active" : ""}`}
                 onClick={() => void handleSelectSession(s.id)}
               >
-                <ChatIcon size={14} />
+                <span className="session-icon-wrap" aria-hidden="true">
+                  <ChatIcon size={13} />
+                </span>
                 <span className="session-item-text">
                   <span className="session-item-title">{s.title}</span>
                   <span className="session-item-meta">{formatShortDate(s.updated_at)}</span>
                 </span>
               </button>
             ))}
+          </div>
+
+          <div className="sidebar-footer-card">
+            <div className="sidebar-footer-head">
+              <ShieldCheckIcon size={14} />
+              <span>Safety Guardrails</span>
+            </div>
+            <p className="sidebar-footer-copy">
+              Diet (<strong>{profile.diet}</strong>) and allergen rules are strictly enforced server-side on every order.
+            </p>
+            <button
+              type="button"
+              className="sidebar-footer-link"
+              onClick={() => setShowProfile(true)}
+            >
+              Manage Preferences
+            </button>
           </div>
         </aside>
 
@@ -691,12 +764,10 @@ export default function App() {
           onSendMessage={(text) => void sendStreamRequest({ content: text })}
           onConfirmOrder={(hv) => {
             if (!activePreview) return;
-            void sendStreamRequest({
-              ui_action: {
-                type: "confirm_order",
-                confirmation_id: activePreview.confirmation_id,
-                high_value_confirmed: hv,
-              },
+            setErrorBanner(null);
+            setPaymentContext({
+              preview: activePreview,
+              highValueConfirmed: hv,
             });
           }}
           onDismissPreview={() => {
@@ -749,6 +820,47 @@ export default function App() {
           <ToolActivityFeed items={toolTrace} />
         </aside>
       </main>
+
+      {paymentContext && (
+        <DemoPaymentModal
+          preview={paymentContext.preview}
+          highValueConfirmed={paymentContext.highValueConfirmed}
+          onOrderConfirmed={(result) => {
+            if (!result.order) return;
+            setActiveOrder(placedToTracking(result.order));
+            setActivePreview(null);
+            setActivePreviewMsgId(null);
+            setReconfirm(null);
+            setActiveReconfirmMsgId(null);
+            setOrderHistoryRefreshKey((k) => k + 1);
+            const isCodOrder = result.payment.method === "cod";
+            setMessages((prev) => [
+              ...prev,
+              {
+                id: `order_confirmed_${result.order!.id}`,
+                role: "assistant",
+                content: isCodOrder
+                  ? `**Order Confirmed!** Your Cash on Delivery order **${result.order!.order_number}** from **${result.order!.restaurant_name}** (₹${result.order!.total_amount}) has been placed. **Payment Pending** — please pay cash when your order is delivered. Estimated delivery: **${result.order!.eta_minutes} min**.`
+                  : `**Order Confirmed!** Your order **${result.order!.order_number}** from **${result.order!.restaurant_name}** (₹${result.order!.total_amount}) has been placed after successful demo payment (**${result.payment.transaction_ref}**). Estimated delivery: **${result.order!.eta_minutes} min**.`,
+                created_at: new Date().toISOString(),
+              },
+            ]);
+            void api.getCart().then(setCart).catch(() => undefined);
+          }}
+          onOpenOrderHistory={() => {
+            setPaymentContext(null);
+            setShowOrderHistory(true);
+          }}
+          onClose={() => setPaymentContext(null)}
+        />
+      )}
+
+      {showOrderHistory && (
+        <OrderHistoryDrawer
+          refreshKey={orderHistoryRefreshKey}
+          onClose={() => setShowOrderHistory(false)}
+        />
+      )}
 
       {showProfile && (
         <ProfileDrawer

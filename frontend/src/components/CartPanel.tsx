@@ -33,10 +33,12 @@ export default function CartPanel({
   const hasItems = Boolean(cart && cart.items.length > 0);
 
   return (
-    <section className="panel">
+    <section className="panel cart-panel">
       <div className="panel-header">
         <h3 className="panel-title">
-          <CartIcon size={16} />
+          <span className="panel-title-icon" aria-hidden="true">
+            <CartIcon size={15} />
+          </span>
           <span>Live Cart</span>
           {hasItems && <span className="count-badge">{cart!.item_count}</span>}
         </h3>
@@ -49,8 +51,10 @@ export default function CartPanel({
       </div>
 
       {!hasItems ? (
-        <div className="panel-empty">
-          <CartIcon size={24} />
+        <div className="panel-empty cart-empty">
+          <span className="empty-icon-circle" aria-hidden="true">
+            <CartIcon size={22} />
+          </span>
           <strong>Your cart is empty</strong>
           <span>Ask Twiggy Genie to discover restaurants and add dishes to get started.</span>
         </div>
@@ -59,8 +63,9 @@ export default function CartPanel({
           {cart!.restaurant && (
             <div className="cart-rest">
               <div className="cart-rest-info">
+                <span className="cart-rest-kicker">Ordering from</span>
                 <span className="cart-rest-name">{cart!.restaurant.name}</span>
-                <span className="xs muted">{cart!.restaurant.cuisine} · {cart!.restaurant.city}</span>
+                <span className="cart-rest-meta">{cart!.restaurant.cuisine} · {cart!.restaurant.city}</span>
               </div>
               <span className={`pill ${cart!.restaurant.is_open ? "open" : "closed"}`}>
                 {cart!.restaurant.is_open ? "Open" : "Closed"}
@@ -147,14 +152,19 @@ export default function CartPanel({
             ))}
           </ul>
 
-          <div className="cart-totals">
+          <div className="cart-totals cart-receipt">
+            <div className="receipt-heading">Bill Summary</div>
             <div>
               <span className="muted">Subtotal</span>
               <span>₹{cart!.subtotal_amount}</span>
             </div>
             <div>
-              <span className="muted">Delivery</span>
+              <span className="muted">Delivery fee</span>
               <span>₹{cart!.delivery_fee}</span>
+            </div>
+            <div>
+              <span className="muted">Taxes</span>
+              <span>₹{cart!.tax_amount}</span>
             </div>
             {cart!.estimated_eta_minutes !== null && (
               <div>
@@ -167,13 +177,13 @@ export default function CartPanel({
             )}
             <div className="total-line">
               <strong>Total</strong>
-              <strong>₹{cart!.total_amount}</strong>
+              <strong className="total-amount">₹{cart!.total_amount}</strong>
             </div>
           </div>
 
           <button
             type="button"
-            className="btn-primary full"
+            className="btn-primary full cart-preview-cta"
             disabled={busy || cart!.has_stale_safety_issues}
             onClick={onPreview}
           >

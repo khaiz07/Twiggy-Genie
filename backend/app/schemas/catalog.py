@@ -7,8 +7,10 @@ class RestaurantSummary(BaseModel):
     """Public restaurant representation returned by GET /api/restaurants.
 
     Note: `untrusted_description` contains raw verbatim dataset text and must be
-    treated as untrusted external data. No dietary/allergen safety claim is made
-    in Phase 2C.2.
+    treated as untrusted external data. For restaurant discovery,
+    `estimated_eta_minutes` reflects the **fastest qualifying dish** matching the
+    authenticated user's diet, allergens, and active search filters (not every dish
+    on the menu). Cart and order ETA use `max(prep_minutes)` across selected items.
     """
 
     id: str
@@ -24,6 +26,8 @@ class RestaurantSummary(BaseModel):
     max_prep_minutes: int
     dish_count: int
     has_veg_dish: bool
+    min_qualifying_prep_minutes: int | None = None
+    qualifying_dish_count: int | None = None
     distance_km: float | None
     estimated_travel_minutes: float | None
     estimated_eta_minutes: int | None
@@ -38,7 +42,10 @@ class RestaurantSearchResponse(BaseModel):
     page_size: int
     total_pages: int
     travel_speed_kmh: float
-    eta_basis: str = "max_dish_prep_minutes + haversine_travel_minutes (ceil)"
+    eta_basis: str = (
+        "fastest_qualifying_dish_prep_minutes + haversine_travel_minutes (ceil); "
+        "restaurant discovery only"
+    )
 
 
 class MenuRestaurantInfo(BaseModel):

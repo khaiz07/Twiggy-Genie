@@ -8,6 +8,7 @@ from argon2 import PasswordHasher
 from argon2.exceptions import InvalidHashError, VerificationError, VerifyMismatchError
 
 TOKEN_PREFIX = "twg_"
+RESET_TOKEN_PREFIX = "rst_"
 _PASSWORD_HASHER = PasswordHasher()  # Defaults to Argon2id in argon2-cffi
 # Precomputed dummy Argon2id hash to equalize timing when login email does not exist.
 _DUMMY_PASSWORD_HASH = _PASSWORD_HASHER.hash("twiggy_genie_dummy_timing_guard")
@@ -31,6 +32,11 @@ def verify_password(password_hash: str | None, password: str) -> bool:
 def generate_bearer_token() -> str:
     """Generate an opaque CSPRNG bearer token prefixed with `twg_` (256-bit entropy)."""
     return f"{TOKEN_PREFIX}{secrets.token_urlsafe(32)}"
+
+
+def generate_password_reset_token() -> str:
+    """Generate a single-use CSPRNG password reset token prefixed with `rst_` (256-bit entropy)."""
+    return f"{RESET_TOKEN_PREFIX}{secrets.token_urlsafe(32)}"
 
 
 def hash_token(raw_token: str) -> str:

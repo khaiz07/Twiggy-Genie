@@ -2,11 +2,14 @@ import { useEffect, useRef, useState, type FormEvent } from "react";
 import type { ChatMessage, ChatSession, OrderPreviewResponse, ReconfirmData } from "../types";
 import {
   AlertTriangleIcon,
+  ClockIcon,
   PlusIcon,
+  ReceiptIcon,
   SendIcon,
   ShieldCheckIcon,
   SparkleIcon,
   UserIcon,
+  UtensilsIcon,
 } from "./Icons";
 import MessageContent from "./MessageContent";
 import OrderPreviewCard from "./OrderPreviewCard";
@@ -30,11 +33,38 @@ interface Props {
 }
 
 const QUICK_PROMPTS = [
-  "Find me vegetarian food under ₹500",
-  "Show me the menu for R001",
-  "Preview my order",
-  "What's the status of my order?",
-];
+  {
+    title: "Discover Dining",
+    prompt: "Find me vegetarian food under ₹500",
+    hint: "Budget-friendly picks near you",
+    icon: "utensils",
+  },
+  {
+    title: "Browse a Menu",
+    prompt: "Show me the menu for R001",
+    hint: "Live dishes, prices & prep times",
+    icon: "sparkle",
+  },
+  {
+    title: "Preview Order",
+    prompt: "Preview my order",
+    hint: "Verify totals, ETA & address",
+    icon: "receipt",
+  },
+  {
+    title: "Track Status",
+    prompt: "What's the status of my order?",
+    hint: "Live kitchen & delivery timeline",
+    icon: "clock",
+  },
+] as const;
+
+function renderPromptIcon(icon: (typeof QUICK_PROMPTS)[number]["icon"]) {
+  if (icon === "utensils") return <UtensilsIcon size={16} />;
+  if (icon === "receipt") return <ReceiptIcon size={16} />;
+  if (icon === "clock") return <ClockIcon size={16} />;
+  return <SparkleIcon size={16} />;
+}
 
 export default function ChatPanel({
   sessions,
@@ -75,11 +105,21 @@ export default function ChatPanel({
         <div className="chat-topbar-info">
           <span className="chat-avatar">
             <SparkleIcon size={16} />
+            <span
+              className={`genie-presence-dot ${streaming ? "is-active" : ""}`}
+              aria-hidden="true"
+            />
           </span>
           <div style={{ minWidth: 0 }}>
             <div className="chat-topbar-title">{activeSession?.title || "Twiggy Genie"}</div>
-            <div className="chat-topbar-sub">Verified MCP tools · Server-side guardrails active</div>
+            <div className="chat-topbar-sub">
+              {streaming ? "Querying verified MCP tools..." : "Smart dining assistant · Server guardrails active"}
+            </div>
           </div>
+        </div>
+        <div className="chat-status-badge">
+          <span className={`chat-status-dot ${streaming ? "is-active" : ""}`} aria-hidden="true" />
+          <span>{streaming ? "Working" : "MCP Ready"}</span>
         </div>
 
         <div className="session-switcher-compact">
@@ -102,23 +142,31 @@ export default function ChatPanel({
       <div className="chat-messages">
         {messages.length === 0 && (
           <div className="empty-chat">
-            <span className="empty-chat-badge">
-              <SparkleIcon size={24} />
+            <span className="empty-chat-badge" aria-hidden="true">
+              <SparkleIcon size={26} />
             </span>
+            <span className="empty-chat-kicker">Twiggy Genie Concierge</span>
             <h2>What are you craving today?</h2>
             <p>
-              Ask naturally for cuisines, budgets, or dishes. Twiggy Genie verifies availability via MCP, enforces your dietary and allergen rules on the backend, and never places an order without your explicit confirmation.
+              Ask naturally for cuisines, budgets, or dishes. Genie checks real restaurant availability via MCP, enforces your diet and allergen rules server-side, and never places an order without your explicit confirmation.
             </p>
-            <div className="chip-grid center">
-              {QUICK_PROMPTS.map((prompt) => (
+            <div className="prompt-grid">
+              {QUICK_PROMPTS.map((item) => (
                 <button
-                  key={prompt}
+                  key={item.prompt}
                   type="button"
-                  className="chip prompt-chip"
+                  className="prompt-card"
                   disabled={streaming}
-                  onClick={() => onSendMessage(prompt)}
+                  onClick={() => onSendMessage(item.prompt)}
                 >
-                  {prompt}
+                  <span className="prompt-card-icon" aria-hidden="true">
+                    {renderPromptIcon(item.icon)}
+                  </span>
+                  <span className="prompt-card-body">
+                    <span className="prompt-card-title">{item.title}</span>
+                    <span className="prompt-card-text">{item.prompt}</span>
+                    <span className="prompt-card-hint">{item.hint}</span>
+                  </span>
                 </button>
               ))}
             </div>
