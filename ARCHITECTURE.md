@@ -292,6 +292,12 @@ All tables live in PostgreSQL. IDs for `restaurants` and `dishes` are **natural 
    - `created_at` TIMESTAMPTZ NOT NULL DEFAULT now()
    - Index: `(token_hash)`, `(user_id, expires_at)`
 
+   - **`password_reset_tokens`** (added in `0002_password_reset_tokens` for the demo Forgot/Reset Password flow)
+     - `id` UUID PK, `user_id` UUID FK → `users.id` (`ON DELETE CASCADE`), `token_hash` TEXT UNIQUE (SHA-256 digest only), `expires_at` TIMESTAMPTZ (15-min default), `used_at` TIMESTAMPTZ NULL, `invalidated_at` TIMESTAMPTZ NULL, `created_at` TIMESTAMPTZ; index `(user_id, expires_at)`.
+
+   - **`demo_payments`** (added in `0003_demo_payments`, updated in `0004_add_cod_payment_method` for the simulated checkout gateway & COD)
+     - `id` UUID PK, `transaction_ref` TEXT UNIQUE, `user_id` UUID FK → `users.id` (`ON DELETE CASCADE`), `confirmation_id` UUID FK → `order_confirmations.id` (`ON DELETE RESTRICT`), `order_id` UUID UNIQUE NULL FK → `orders.id` (`ON DELETE SET NULL`), `method` TEXT CHECK (`'upi'`, `'card'`, `'netbanking'`, `'cod'`), `provider_label` TEXT, `amount` INTEGER CHECK (`>= 0`, derived strictly from server confirmation), `currency` TEXT (`'INR'`), `status` TEXT CHECK (`'PENDING'`, `'SUCCEEDED'`, `'FAILED'`, `'CANCELLED'`), `failure_reason` TEXT NULL, `high_value_confirmed` BOOLEAN, `created_at`, `completed_at`, `updated_at`; indexes `(user_id, created_at)` and `(confirmation_id, status)`.
+
 3. **`restaurants`** (seeded verbatim from `restaurants.json`)
    - `id` TEXT PK (`R001`–`R120`)
    - `name` TEXT NOT NULL
@@ -973,7 +979,7 @@ For each intent:
 
 ## 19. Testing Strategy
 
-> **Status:** Automated suites implemented and executed locally and against live Neon PostgreSQL — see `README.md` for latest run outputs (`213` unit/security, `29/29` catalog integration, `12/12` MCP server, `4/4` Vercel config, plus one-off independent `/api/eval/token` and 8-tool `/mcp` verification runs on `2026-12-24`).
+> **Status:** Automated suites implemented and executed locally and against live Neon PostgreSQL — see `README.md` for latest run outputs (`248` offline unit/security passed on `2026-12-26`, `29/29` catalog integration, `12/12` MCP server, `4/4` Vercel config, plus one-off independent `/api/eval/token` and 8-tool `/mcp` verification runs on `2026-12-24`).
 
 1. **Unit Tests (`tests/unit/`):**
    - Complete diet × `veg_type` × `jain_friendly` matrix (all 12+ combinations).
@@ -1089,13 +1095,13 @@ For each intent:
 
 ## 23. Phased Implementation Status
 
-1. **Foundation & Schema (`[IMPLEMENTED]` — verified on live Neon)**
-   - Monorepo (`backend/`, `frontend/`, `api/index.py`, `vercel.json`), 13 SQLAlchemy tables, Alembic `0001_initial_schema`, idempotent `seed.py` (120 restaurants, 3,000 dishes, exact IDs `R001`–`R120`, `D0001`–`D3000`).
+1. **Foundation & Schema (`[IMPLEMENTED]` — migrations `0001`–`0004`)**
+   - Monorepo (`backend/`, `frontend/`, `api/index.py`, `vercel.json`), 15 SQLAlchemy tables (initial 13 tables in `0001_initial_schema` + `password_reset_tokens` in `0002_password_reset_tokens` + `demo_payments` in `0003_demo_payments` + `cod` check-constraint update in `0004_add_cod_payment_method`), idempotent `seed.py` (120 restaurants, 3,000 dishes, exact IDs `R001`–`R120`, `D0001`–`D3000`).
 2. **Auth, Guardrails, Commerce API & MCP Server — M1–M3, M5 (`[IMPLEMENTED]` — verified locally & on live Neon)**
-   - `auth_service`, `POST /api/eval/token`, `catalog_service` + single-query qualifying-dish ETA, `guardrail_service` (+ allergen alias normalization in `core/geo.py`, fail-closed safety filter), `cart_service`, `order_service`, `audit_service`, FastMCP server with exact 8 tools and Bearer middleware (`test_mcp_server.py`: `12/12 PASS`; `test_catalog_api.py`: `29/29 PASS`; isolated live MCP confirmation-error probes: `4/4 PASS`; independent `/api/eval/token` & 8-tool `/mcp` verification runs: `PASS`; unit/security: `213/213 PASS`).
+   - `auth_service` (incl. demo Forgot/Reset Password with SHA-256 single-use 15-min tokens), `POST /api/eval/token`, `catalog_service` + single-query qualifying-dish ETA, `guardrail_service` (+ allergen alias normalization in `core/geo.py`, fail-closed safety filter), `cart_service`, `order_service` (incl. `GET /api/orders` paginated Order History with user-scoped payment details), `payment_service` (`/api/payments/demo/*` simulated UPI/Card/Net Banking + Cash on Delivery `PENDING` lifecycle), `audit_service`, FastMCP server with exact 8 tools and Bearer middleware (`test_mcp_server.py`: `12/12 PASS`; `test_catalog_api.py`: `29/29 PASS`; isolated live MCP confirmation-error probes: `4/4 PASS`; independent `/api/eval/token` & 8-tool `/mcp` verification runs: `PASS`; offline unit/security: `248/248 PASS` on `2026-12-26`).
 3. **Genie Agent & React Web App — M4 (`[IMPLEMENTED]` — verified locally & on live Neon)**
-   - Bounded Gemini orchestrator (`30s` per-call, `52s` turn deadline) with per-turn `McpAgentClient` session reuse, structured MCP error propagation to Gemini, stale-preview sanitization (`build_session_message_responses()`), SSE event stream, untrusted-data framing, autonomous `place_order` block, address-provenance gate, and upgraded responsive React + Vite UI with dynamic loading messages, sanitized allow-listed MCP argument chips (`ToolActivityFeed.tsx`), and `Profile & Food Preferences` drawer (`test_agent_unit.py`: `38/38 PASS`; `test_chat_agent_api.py`: `PASS`; frontend `typecheck` & `build`: exit `0`).
+   - Bounded Gemini orchestrator (`30s` per-call, `52s` turn deadline) with per-turn `McpAgentClient` session reuse, structured MCP error propagation to Gemini, stale-preview sanitization (`build_session_message_responses()`), SSE event stream, untrusted-data framing, autonomous `place_order` block, address-provenance gate, and redesigned responsive React + Vite UI (warm cream `#faf7f2` / espresso `#292524` / parchment `#f5efe6` / restrained orange `#ea580c`, 2×2 icon prompt cards, structured dining cards, dynamic loading messages, sanitized allow-listed MCP argument chips in `ToolActivityFeed.tsx`, `ProfileDrawer` with Personal Information + Food Preferences, `OrderHistoryDrawer`, `DemoPaymentModal` with separate COD loading UX, and Forgot/Reset Password screens; frontend `typecheck` & `build`: exit `0`, `41` modules).
 4. **M6 Evaluation & Pending Release (`[M6 IMPLEMENTED — DEPLOYMENT PENDING]`)**
-   - `eval/run_eval.py` executed live across separate runs: Run 1 (`45/56`), Retry-11 (`8/11`), and Run 2 (`23/56`, `429` quota exhaustion at `INT-21`; `13m12s` with `QueuePool`, `INT-01` passed in `12.1s`), all with `0` functional failures and `0` security violations (`README.md` updated).
-   - **Git & Release Status:** Commit `0f52967` is pushed to `origin/main` (`https://github.com/khaiz07/Twiggy-Genie.git`). The subsequent local changes (qualifying-dish ETA search, `ToolActivityFeed` arg chips, `Profile & Food Preferences` label, `AuthModal` hero copy, and these `README.md` / `ARCHITECTURE.md` corrections) are **uncommitted locally**.
-   - **Remaining:** Review and commit/push local changes, deploy to Vercel (`sin1`), smoke-test `GET /api/health`, `POST /api/eval/token`, `/mcp` (no `307`, 8 tools), and run a clean single-pass full evaluation after Gemini quota reset (or with a paid-tier key).
+   - `eval/run_eval.py` executed live across separate runs: Run 1 (`45/56`), Retry-11 (`8/11`), and Run 2 (`23/56`, `429` quota exhaustion at `INT-21`; `13m12s` with `QueuePool`, `INT-01` passed in `12.1s`), all with `0` functional failures and `0` security violations (`README.md` updated). Offline dry-run verified `primary_count: 40, adversarial_count: 16, total: 56`.
+   - **Git & Release Status (`2026-12-26`):** Local commit `6ef427b` (`feat: add demo payments, COD and order history`) is committed on `main`, **1 commit ahead of `origin/main`** (`https://github.com/khaiz07/Twiggy-Genie.git`). These documentation updates (`README.md`, `ARCHITECTURE.md`) are **uncommitted locally**.
+   - **Remaining:** Confirm Alembic migrations `0002`–`0004` are applied on live Neon (`alembic -c backend/alembic.ini upgrade head`), push `main` to `origin/main`, deploy to Vercel (`sin1`), smoke-test `GET /api/health`, `POST /api/eval/token`, `/mcp` (no `307`, 8 tools), and deployed web UI (incl. Order History, COD, demo online payment, and Forgot/Reset Password), and optionally run a clean single-pass full M6 evaluation after Gemini quota reset (or with a paid-tier key).
