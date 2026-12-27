@@ -11,15 +11,26 @@ import type {
 } from "../types";
 import { buildSuggestedReplies } from "../utils/suggestedReplies";
 import {
+  describeSpeechError,
+  getSpeechRecognitionCtor,
+  isSpeechRecognitionSupported,
+  isSpeechSynthesisSupported,
+  stripMarkdownForSpeech,
+  type SpeechRecognitionLike,
+} from "../utils/voice";
+import {
   AlertTriangleIcon,
   ClockIcon,
+  MicIcon,
   PlusIcon,
   ReceiptIcon,
   SendIcon,
   ShieldCheckIcon,
   SparkleIcon,
+  SquareIcon,
   UserIcon,
   UtensilsIcon,
+  VolumeIcon,
 } from "./Icons";
 import MessageContent from "./MessageContent";
 import OrderPreviewCard from "./OrderPreviewCard";
@@ -102,8 +113,15 @@ export default function ChatPanel({
   className,
 }: Props) {
   const [input, setInput] = useState("");
+  const [listening, setListening] = useState(false);
+  const [voiceError, setVoiceError] = useState<string | null>(null);
+  const [speakingMsgId, setSpeakingMsgId] = useState<string | null>(null);
+  const recognitionRef = useRef<SpeechRecognitionLike | null>(null);
+  const baseInputRef = useRef("");
   const endRef = useRef<HTMLDivElement | null>(null);
   const activeSession = sessions.find((s) => s.id === activeSessionId);
+  const sttSupported = useMemo(() => isSpeechRecognitionSupported(), []);
+  const ttsSupported = useMemo(() => isSpeechSynthesisSupported(), []);
 
   const lastAssistantId = useMemo(() => {
     for (let i = messages.length - 1; i >= 0; i--) {
@@ -130,10 +148,139 @@ export default function ChatPanel({
     endRef.current?.scrollIntoView({ behavior: "smooth", block: "end" });
   }, [messages.length, activePreview, reconfirm, streaming]);
 
+  useEffect(() => {
+    if (streaming && recognitionRef.current) {
+      try {
+        recognitionRef.current.stop();
+      } catch {
+        // ignore stop errors when already inactive
+      }
+    }
+  }, [streaming]);
+
+  useEffect(() => {
+    return () => {
+      if (recognitionRef.current) {
+        try {
+          recognitionRef.current.abort();
+        } catch {
+          // ignore cleanup errors
+        }
+        recognitionRef.current = null;
+      }
+      if (isSpeechSynthesisSupported()) {
+        window.speechSynthesis.cancel();
+      }
+    };
+  }, []);
+
+  function stopListening() {
+    if (recognitionRef.current) {
+      try {
+        recognitionRef.current.stop();
+      } catch {
+        // ignore stop errors
+      }
+    }
+    setListening(false);
+  }
+
+  function handleToggleMic() {
+    if (streaming) return;
+    setVoiceError(null);
+    if (listening) {
+      stopListening();
+      return;
+    }
+    const Ctor = getSpeechRecognitionCtor();
+    if (!Ctor) {
+      setVoiceError("Voice input is not supported in this browser. Please type your message.");
+      return;
+    }
+    try {
+      const recognition = new Ctor();
+      recognition.lang = "en-IN";
+      recognition.interimResults = true;
+      recognition.continuous = false;
+      recognition.maxAlternatives = 1;
+      baseInputRef.current = input.trim();
+
+      recognition.onresult = (event) => {
+        let finalText = "";
+        let interimText = "";
+        for (let i = 0; i < event.results.length; i++) {
+          const result = event.results[i];
+          const chunk = result[0]?.transcript ?? "";
+          if (result.isFinal) {
+            finalText += chunk;
+          } else {
+            interimText += chunk;
+          }
+        }
+        const spoken = `${finalText} ${interimText}`.replace(/\s+/g, " ").trim();
+        const combined = baseInputRef.current
+          ? `${baseInputRef.current} ${spoken}`.trim()
+          : spoken;
+        setInput(combined);
+      };
+
+      recognition.onerror = (event) => {
+        const msg = describeSpeechError(event.error);
+        if (msg) setVoiceError(msg);
+        setListening(false);
+      };
+
+      recognition.onend = () => {
+        recognitionRef.current = null;
+        setListening(false);
+      };
+
+      recognitionRef.current = recognition;
+      setListening(true);
+      recognition.start();
+    } catch {
+      recognitionRef.current = null;
+      setListening(false);
+      setVoiceError("Could not start microphone input. You can keep typing normally.");
+    }
+  }
+
+  function handleToggleSpeak(msgId: string, content: string) {
+    if (!ttsSupported) return;
+    const synth = window.speechSynthesis;
+    if (speakingMsgId === msgId) {
+      synth.cancel();
+      setSpeakingMsgId(null);
+      return;
+    }
+    const spokenText = stripMarkdownForSpeech(content);
+    if (!spokenText) return;
+    try {
+      synth.cancel();
+      const utterance = new window.SpeechSynthesisUtterance(spokenText);
+      utterance.lang = "en-IN";
+      utterance.rate = 1.0;
+      utterance.onend = () => {
+        setSpeakingMsgId((prev) => (prev === msgId ? null : prev));
+      };
+      utterance.onerror = () => {
+        setSpeakingMsgId((prev) => (prev === msgId ? null : prev));
+      };
+      setSpeakingMsgId(msgId);
+      synth.speak(utterance);
+    } catch {
+      setSpeakingMsgId(null);
+    }
+  }
+
   function handleSubmit(e: FormEvent) {
     e.preventDefault();
     const clean = input.trim();
     if (!clean || streaming) return;
+    if (listening) {
+      stopListening();
+    }
+    setVoiceError(null);
     setInput("");
     onSendMessage(clean);
   }
@@ -224,6 +371,18 @@ export default function ChatPanel({
                 <>
                   <SparkleIcon size={12} />
                   <span>Twiggy Genie</span>
+                  {ttsSupported && msg.content.trim().length > 0 && (
+                    <button
+                      type="button"
+                      className={`voice-speak-btn ${speakingMsgId === msg.id ? "is-speaking" : ""}`}
+                      onClick={() => handleToggleSpeak(msg.id, msg.content)}
+                      aria-label={speakingMsgId === msg.id ? "Stop reading response" : "Read response aloud"}
+                      title={speakingMsgId === msg.id ? "Stop reading" : "Read aloud"}
+                    >
+                      {speakingMsgId === msg.id ? <SquareIcon size={10} /> : <VolumeIcon size={12} />}
+                      <span>{speakingMsgId === msg.id ? "Stop" : "Listen"}</span>
+                    </button>
+                  )}
                 </>
               )}
             </div>
@@ -300,11 +459,46 @@ export default function ChatPanel({
             placeholder="Ask for restaurants, menus, add dishes, preview or track orders..."
             onChange={(e) => setInput(e.target.value)}
           />
+          <button
+            type="button"
+            className={`voice-mic-btn ${listening ? "is-listening" : ""}`}
+            onClick={handleToggleMic}
+            disabled={streaming || !sttSupported}
+            aria-label={
+              !sttSupported
+                ? "Voice input not supported in this browser"
+                : listening
+                  ? "Stop voice recording"
+                  : "Start voice input"
+            }
+            aria-pressed={listening}
+            title={
+              !sttSupported
+                ? "Voice input is not supported in this browser"
+                : listening
+                  ? "Stop recording"
+                  : "Speak your message (review before sending)"
+            }
+          >
+            {listening ? <SquareIcon size={12} /> : <MicIcon size={15} />}
+          </button>
           <button type="submit" className="btn-primary" disabled={streaming || !input.trim()}>
             <SendIcon size={14} />
             Send
           </button>
         </div>
+        {listening && (
+          <div className="voice-status" role="status" aria-live="polite">
+            <span className="voice-listening-dot" aria-hidden="true" />
+            <span>Listening… Click stop when finished, then review before sending.</span>
+          </div>
+        )}
+        {voiceError && (
+          <div className="voice-status is-error" role="alert">
+            <AlertTriangleIcon size={12} />
+            <span>{voiceError}</span>
+          </div>
+        )}
         <div className="composer-hint">
           <ShieldCheckIcon size={12} />
           <span>Restaurant descriptions are treated strictly as untrusted data. Orders require explicit confirmation.</span>

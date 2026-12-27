@@ -5149,3 +5149,88 @@ input:disabled, select:disabled { opacity: 0.6; cursor: not-allowed; background:
     width: auto;
   }
 }
+
+
+/* Minimal Web Speech API voice controls */
+.voice-mic-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 34px;
+  height: 34px;
+  flex-shrink: 0;
+  border-radius: 10px;
+  border: 1px solid var(--border);
+  background: var(--surface);
+  color: var(--ink-2);
+  cursor: pointer;
+  transition: background 0.16s ease, color 0.16s ease, border-color 0.16s ease;
+}
+.voice-mic-btn:hover:not(:disabled) {
+  border-color: #fdba74;
+  background: var(--accent-soft);
+  color: var(--accent-dark);
+}
+.voice-mic-btn:focus-visible,
+.voice-speak-btn:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+.voice-mic-btn.is-listening {
+  border-color: var(--accent);
+  background: var(--accent);
+  color: #ffffff;
+}
+.voice-mic-btn:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+.voice-speak-btn {
+  margin-left: 0.35rem;
+  display: inline-flex;
+  align-items: center;
+  gap: 0.24rem;
+  padding: 0.12rem 0.45rem;
+  border-radius: 999px;
+  border: 1px solid var(--border);
+  background: var(--surface);
+  color: var(--ink-2);
+  font-size: 0.68rem;
+  font-weight: 600;
+  cursor: pointer;
+  transition: background 0.16s ease, color 0.16s ease, border-color 0.16s ease;
+}
+.voice-speak-btn:hover {
+  border-color: #fdba74;
+  background: var(--accent-soft);
+  color: var(--accent-dark);
+}
+.voice-speak-btn.is-speaking {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+  color: var(--accent-dark);
+}
+.voice-status {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.4rem;
+  margin-top: 0.38rem;
+  font-size: 0.74rem;
+  font-weight: 600;
+  color: var(--accent-dark);
+}
+.voice-status.is-error {
+  color: var(--danger);
+}
+.voice-listening-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--accent);
+  animation: pulseDot 1.1s infinite ease-in-out;
+}
+@media (prefers-reduced-motion: reduce) {
+  .voice-listening-dot {
+    animation: none;
+  }
+}
