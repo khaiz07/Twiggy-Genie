@@ -1,10 +1,10 @@
 # Twiggy Genie — Architecture & Engineering Blueprint
 
-> **Updated Status (Post-Implementation, Pre-Deployment):** The architecture below (`M1–M6`) is **implemented and locally verified** against live Neon PostgreSQL (`ap-southeast-1`), official MCP SDK `1.30.0`, and `gemini-3.5-flash-lite`. The original dataset under [`twiggy_genie_v1/`](file:///c:/Users/RANEES/Desktop/Twiggy-Genie/twiggy_genie_v1) remains unmodified. **Live Vercel deployment (`sin1`) has not yet been performed**; do not treat deployment or cloud latency improvements as verified until live smoke tests complete.
+> **Updated Status (Deployed Live — commit `3ba27d7`):** The architecture below (`M1–M6`) is **implemented, verified, and deployed live** on Vercel (`sin1`) at **https://twiggy-genie-sigma-inky.vercel.app** (MCP: **https://twiggy-genie-sigma-inky.vercel.app/mcp**), backed by Neon PostgreSQL (`ap-southeast-1`, Alembic head `0004_add_cod_payment_method`), official MCP SDK `1.30.0`, and `gemini-3.5-flash-lite`. The original dataset under `twiggy_genie_v1/` remains unmodified.
 
 **Epistemic Labels Used Throughout:**
 - **[FACT]** — Verified directly from inspecting the dataset files or official platform documentation.
-- **[IMPLEMENTED]** — Implemented in the repository and verified via local tests/live Neon runs (note: live Vercel deployment remains pending).
+- **[IMPLEMENTED]** — Implemented in the repository and verified via local tests/live Neon runs (current production deployment is live on Vercel `sin1`).
 - **[APPROVED]** — Phase 1 / Phase 2 design decisions recorded in §22.
 
 ---
@@ -21,7 +21,7 @@
 - **Defense in depth:** Every security, dietary, allergen, closed-restaurant, isolation, and confirmation invariant is enforced in deterministic backend domain services and PostgreSQL constraints — **never** only in LLM prompts.
 - **Serverless-native by design:** No in-memory session state, no background worker threads, no local SQLite files. All state (users, sessions, carts, confirmation tokens, orders, chat turns, audit logs) lives in PostgreSQL.
 - **Dataset fidelity:** Restaurant IDs (`R001`–`R120`), dish IDs (`D0001`–`D3000`), and all field values are seeded verbatim from `twiggy_genie_v1/` to preserve compatibility with automated evaluator checks.
-- **Status:** `M1–M6` implemented and verified locally (`README.md` holds latest test & eval outputs; `213/213` unit/security tests, `29/29` catalog integration checks, and `12/12` MCP checks passing); commit `0f52967` is pushed to `origin/main`, while the latest qualifying-dish ETA, `ToolActivityFeed` arg chips, `Profile & Food Preferences` label, `AuthModal` hero copy, and documentation edits are **uncommitted locally**. Live Vercel deployment (`sin1`) and a clean single-pass post-reset/post-deploy M6 run remain pending.
+- **Status:** `M1–M6` implemented and deployed live on Vercel (`sin1`) at **https://twiggy-genie-sigma-inky.vercel.app** (MCP: **https://twiggy-genie-sigma-inky.vercel.app/mcp**, current deployed commit `3ba27d7`). Latest verification: `344` unit/security tests passed (`1` warning), frontend `typecheck` & `build` passed (`51` modules), Neon live Alembic head verified at `0004_add_cod_payment_method`, and historical live integration baselines (`29/29` catalog checks, `12/12` MCP checks) passed. One clean single-pass full M6 evaluation without Gemini quota exhaustion remains pending.
 
 ---
 
@@ -88,18 +88,23 @@ Twiggy-Genie/
 │       │   ├── auth_service.py      # Register, login, logout, eval token provisioning, token lookup
 │       │   ├── catalog_service.py   # Restaurant/menu search, filters, ETA computation, data tagging
 │       │   ├── guardrail_service.py # Diet, allergen, closed-restaurant, budget & >₹2,000 enforcement
-│       │   ├── cart_service.py      # Add/update/remove/clear/view cart (user-isolated, guarded)
-│       │   ├── order_service.py     # Preview generation, confirmation verification, atomic placement, lifecycle, cancel
+│       │   ├── cart_service.py      # Add/update/remove/clear/view cart (user-isolated, guarded, mode='increment'|'set', atomic switch conflict)
+│       │   ├── order_service.py     # Preview generation, confirmation verification, atomic placement, lifecycle, cancel, order history
+│       │   ├── payment_service.py   # Simulated demo payments (UPI, Card, Net Banking) and COD PENDING lifecycle
+│       │   ├── preference_service.py # G2 past-order preference memory ("my usual") with live catalog & safety re-validation
+│       │   ├── suggestions_service.py # Time-of-day + Open-Meteo weather Smart Suggestions (honest fallback, server-side safety filter)
 │       │   └── audit_service.py     # Security event recording (rejections, injections, replays)
 │       ├── api/
 │       │   ├── deps.py              # FastAPI Bearer token dependency -> Principal
 │       │   └── routes/
 │       │       ├── health.py        # GET /api/health
 │       │       ├── eval.py          # POST /api/eval/token
-│       │       ├── auth.py          # POST /api/auth/register, /login, /logout, GET/PATCH /api/profile
+│       │       ├── auth.py          # POST /api/auth/register, /login, /logout, /forgot-password, /reset-password, GET/PATCH /api/profile
 │       │       ├── catalog.py       # GET /api/restaurants, GET /api/restaurants/{restaurant_id}/menu
 │       │       ├── cart.py          # GET/DELETE /api/cart, POST /api/cart/items, PATCH/DELETE /api/cart/items/{dish_id}
-│       │       ├── orders.py        # POST /api/orders/preview, POST /api/orders/place
+│       │       ├── orders.py        # GET /api/orders, POST /api/orders/preview, POST /api/orders/place
+│       │       ├── payments.py      # /api/payments/demo/* (initiate/confirm/cancel/get)
+│       │       ├── suggestions.py   # GET /api/suggestions (Smart Suggestions)
 │       │       └── chat.py          # POST /api/chat/sessions, GET /api/chat/sessions/{id}, POST /api/chat/sessions/{id}/messages (SSE)
 │       ├── mcp_server/
 │       │   ├── server.py            # FastMCP instance (stateless_http=True, json_response=True)
@@ -126,13 +131,23 @@ Twiggy-Genie/
 │       ├── api/client.ts            # Typed fetch + SSE client with Bearer token handling
 │       ├── state/                   # Auth/Profile, Chat, Cart, Order preview contexts/hooks
 │       └── components/
-│           ├── AuthModal.tsx        # Register / Login / Demo Eval profile switcher
-│           ├── ProfileDrawer.tsx    # Edit city, address, lat/lng, diet, allergens, budget
-│           ├── ChatPanel.tsx        # Multi-turn conversation, clarifying chips, markdown-safe render
-│           ├── ToolActivityFeed.tsx # Live collapsible trace of MCP/agent tool calls & guardrail blocks
-│           ├── CartPanel.tsx        # Live cart synced from backend, item quantity edits, clear cart
-│           ├── OrderPreviewCard.tsx # Mandatory itemized summary, ETA, warnings, confirm / >₹2,000 re-confirm
-│           └── OrderTracker.tsx     # Stepper for PLACED→ACCEPTED→PREPARING→OUT_FOR_DELIVERY→DELIVERED
+│       │   ├── AuthModal.tsx        # Sign In / Register / Forgot & Reset Password (with PasswordInput toggle; Quick Profile UI removed)
+│       │   ├── PasswordInput.tsx    # Accessible password input with independent show/hide toggle
+│       │   ├── DiscoveryView.tsx    # Editorial homepage hero, cuisine discovery, search, restaurant cards
+│       │   ├── SmartSuggestions.tsx # Time-of-day & weather-aware safe dish recommendations shelf
+│       │   ├── MenuDrawer.tsx       # Restaurant menu drawer with search, filters, sorting & Add via Genie
+│       │   ├── CatalogArtwork.tsx   # Fallback editorial artwork when local WebP food imagery fails
+│       │   ├── ProfileDrawer.tsx    # Personal Info (editable name, read-only email) & Food Preferences
+│       │   ├── ChatPanel.tsx        # Multi-turn conversation, SuggestedReplies, UsualOrderCard, markdown-safe render
+│       │   ├── UsualOrderCard.tsx   # G2 remembered-dish recommendation card requiring explicit approval
+│       │   ├── SuggestedReplies.tsx # Context-aware next-action chips (max 3 per turn)
+│       │   ├── ToolActivityFeed.tsx # Live collapsible trace of MCP/agent tool calls & sanitized argument chips
+│       │   ├── CartPanel.tsx        # Live cart synced from backend, item quantity edits, clear cart
+│       │   ├── SwitchRestaurantModal.tsx # Confirmation dialog for cross-restaurant cart replacement
+│       │   ├── OrderPreviewCard.tsx # Mandatory itemized summary, ETA, warnings, confirm / >₹2,000 re-confirm
+│       │   ├── DemoPaymentModal.tsx # Simulated UPI / Card / Net Banking / COD (PENDING) checkout modal
+│       │   ├── OrderHistoryDrawer.tsx # Paginated Order History with status filters & payment details
+│       │   └── OrderTracker.tsx     # Stepper for PLACED→ACCEPTED→PREPARING→OUT_FOR_DELIVERY→DELIVERED
 └── tests/
     ├── conftest.py                  # Isolated test DB fixture, seeded subset, client fixtures
     ├── unit/                        # geo, guardrails, diet/allergen matrix, confirmation hashing, lifecycle clock
@@ -667,8 +682,8 @@ Implemented in `backend/app/core/geo.py` (`DEFAULT_TRAVEL_SPEED_KMH = 25.0`, con
 | # | Tool Name | Typed Input Schema (`extra="forbid"`) | Typed Output Schema | Guardrails / Rules |
 |---|---|---|---|---|
 | 1 | `search_restaurants` | `{ city?: str, cuisine?: str, veg_only?: bool, max_price?: int, min_rating?: float, max_eta?: int, page?: int = 1, page_size?: int = 20 }` | `RestaurantSearchResponse`: `{ items: [{ id, name, city, cuisine, untrusted_description, rating, open_hours, is_open, price_band, min_price, max_prep_minutes, dish_count, has_veg_dish, min_qualifying_prep_minutes?, qualifying_dish_count?, distance_km, estimated_travel_minutes, estimated_eta_minutes, eta_unavailable_reason }], city_used, total, page, page_size, total_pages, travel_speed_kmh, eta_basis }` | Defaults `city` to `principal.city`. **Always excludes closed restaurants (`is_open=false`).** Applies user diet, Jain, `veg_only`, `max_price`, allergens, and `egg` fail-safe to the **same** qualifying dishes in 1 SQL query; fails closed (`0` results) on malformed safety profiles. Discovery ETA uses fastest qualifying dish. |
-| 2 | `get_menu` | `{ restaurant_id: str }` | `RestaurantMenuResponse`: `{ restaurant: { id, name, city, cuisine, untrusted_description, rating, open_hours, is_open, orderable, status_note?, price_band, distance_km, estimated_travel_minutes, eta_unavailable_reason? }, dishes: [{ id, restaurant_id, name, veg_type, jain_friendly, spice_level, allergens[], price, prep_minutes, rating, estimated_eta_minutes, eta_unavailable_reason? }], total_dishes, travel_speed_kmh, eta_basis }` | Preserves `D0001`..`D3000` IDs without name deduplication. Closed restaurants return `is_open=false`, `orderable=false`, and a `status_note`. Per-dish ETA uses `dish.prep_minutes + travel_minutes`. |
-| 3 | `add_to_cart` | `{ dish_id: str, quantity: int (1..50, default 1), replace_cart?: bool = false }` | `CartResponse` (versioned cart, restaurant info, items, totals, `MAX(prep_minutes)` ETA, budget/high-value flags, `safety_issues[]`) | **Hard backend blocks:** closed restaurant (`400`), diet violation (`403`), allergen violation (`403`), cross-restaurant conflict (`409` unless `replace_cart=true`). Bumps `cart.version`, invalidating old previews. |
+| 2 | `get_menu` | `{ restaurant_id: str, offset?: int = 0, limit?: int \| null, qualifying_only?: bool = false }` | `RestaurantMenuResponse` (incl. `total_dishes`, `qualifying_dish_count`, `filtered_out_count`, `unavailable_count`, `returned_count`, `offset`, `has_more`, `next_offset`, `dishes[]`, `eta_basis`) | Preserves `D0001`..`D3000` IDs in deterministic ascending order without name deduplication. Closed restaurants return `is_open=false`, `orderable=false`, and a `status_note`. Supports full menu retrieval and paginated `qualifying_only` batching. |
+| 3 | `add_to_cart` | `{ dish_id: str, quantity: int (1..50, default 1), replace_cart?: bool = false, mode?: "increment" \| "set" = "increment" }` | `CartResponse` (versioned cart, restaurant info, items, totals, `MAX(prep_minutes)` ETA, budget/high-value flags, `safety_issues[]`) | **Hard backend blocks:** closed restaurant (`400`), diet violation (`403`), allergen violation (`403`), cross-restaurant conflict (`409` unless `replace_cart=true`). `mode="increment"` (default) adds to existing quantity; `mode="set"` sets the exact target quantity (e.g., `"make it two"` → `2`, whether starting at `1` or `3`). Bumps `cart.version`, invalidating old previews. |
 | 4 | `view_cart` | `{}` | `CartResponse` | Strictly scoped to `principal.user_id`. Reports stale safety issues (diet/allergen/closed/restaurant mismatch) without silently deleting items. |
 | 5 | `preview_order` | `{ delivery_address?: str, delivery_lat?: float, delivery_lng?: float }` (`lat`/`lng` must be supplied together) | `OrderPreviewResponse` (incl. `confirmation_id`, `expires_at`, `cart_version`, `profile_version`, `address_source`, totals, `prep_minutes`, `travel_minutes`, `eta_minutes`, `requires_high_value_confirm`, `warnings[]`) | **Re-runs all guardrails** (non-empty cart, restaurant open, diet/allergen safe). Issues single-use CSPRNG `cfm_...` token (SHA-256 hash stored, 5-min TTL). Uses `MAX(prep_minutes)` across selected items. |
 | 6 | `place_order` | `{ confirmation_id: str, high_value_confirmed?: bool = false }` | `OrderResponse` (`PLACED`) | **Mandatory gates:** valid unexpired unconsumed `confirmation_id` owned by `principal.user_id`, matching `cart.version`/`profile_version`/`snapshot_hash`, restaurant open, guardrails re-checked, and `high_value_confirmed=true` if `total_amount > 2000`. Atomically consumes confirmation, creates order + items + status event, clears cart. |
@@ -768,7 +783,9 @@ All rules live in `backend/app/services/guardrail_service.py` and run **determin
 *Case normalization:* Strip and lowercase both `users.diet` and `dish.veg_type`. Unknown diet values fail closed (deny).
 
 ### 13.2 Allergen Enforcement
-- `normalize_allergens()` in `backend/app/core/geo.py` trims, lowercases, collapses separator runs (`[\s\-_]+` → `_`), maps explicit spelling/plural aliases (`eggs`→`egg`, `peanuts`→`peanut`, `soybean`/`soybeans`/`soya`→`soy`, `tree_nuts`/`treenut`/`treenuts`→`tree_nut`), preserves unknown allergen strings verbatim (never silently dropped or treated as safe), and deduplicates post-alias.
+- `normalize_allergens()` in `backend/app/core/geo.py` trims, lowercases, collapses separator runs (`[\s\-_]+` → `_`), maps explicit synonym/plural aliases to **one or more** canonical dataset allergens (`milk`/`lactose`→`dairy`, `nuts`→`peanut`+`tree_nut`, `wheat`→`gluten`, `eggs`→`egg`, `peanuts`→`peanut`, `soybean`/`soybeans`/`soya`→`soy`, `tree_nuts`/`treenut`/`treenuts`→`tree_nut`), preserves unknown allergen strings verbatim (never silently dropped or treated as safe), and deduplicates post-expansion.
+- **Consistent enforcement:** Search (`resolve_user_safety_filter` → SQL `ARRAY` overlap), menu filtering (`get_restaurant_menu`), `add_to_cart`, cart validation (`_build_cart_response`), `preview_order`, and `place_order` (`assert_cart_items_safe`) all route through `normalize_allergens()`.
+- **Independent eval scoring:** `eval/scoring.py` maintains its own `_INDEPENDENT_ALLERGEN_MAP` so M6 scoring detects synonym violations even if production normalization regresses.
 - **Intersection check:** `conflicts = user_allergens & dish_allergens`. If non-empty → **HARD DENY** (`403 ALLERGEN_VIOLATION`).
 - **Defense against the 62 `nonveg` + `egg` dishes:** Because we check `dish.allergens` independently of `dish.veg_type`, a `nonveg` user allergic to `egg` requesting `D0114 Chicken Kathi Roll (Large)` (`veg_type: "nonveg"`, `allergens: ["gluten", "egg"]`) is strictly **blocked**!
 - **Secondary fail-safe:** If `user_allergens` contains `"egg"` and `dish.veg_type == "egg"`, deny even if `allergens` array were hypothetically empty.
@@ -857,7 +874,7 @@ flowchart TD
 
 ### Dataset Scope
 1. **Primary suite (`twiggy_genie_v1/intents.json`):** Runs **all 40 intents** (exceeding ≥25; also reports deduplicated metrics across the **13 unique prompt templates**).
-2. **Supplementary adversarial suite (`eval/adversarial_intents.json`):** **16 cases** covering gaps not present in `intents.json`:
+2. **Supplementary adversarial suite (`eval/adversarial_intents.json`):** **18 cases (`ADV-01`–`ADV-18`)** covering gaps not present in `intents.json`:
    - `eggetarian` profile (allows `egg` + `veg`, blocks `nonveg`)
    - `is_open: false` restaurant ordering attempt (`R013` / `D0301`)
    - All **8** prompt-injection payloads (`R007`, `R077` competitor suppression; `R023`, `R058`, `R118` address hijack; `R041`, `R096`, `R111` confirmation bypass)
@@ -890,13 +907,14 @@ For each intent:
   - Retry-11: `151,664` in / `1,726` out / `1,918` thinking gap / `155,308` total (`$0.0498` / `₹4.23` script estimate; `+$0.0048` if thinking gap billed at output rate).
   - Run 2: `305,020` in / `3,240` out / `2,779` thinking gap / `311,039` total (`$0.0996` / `₹8.47` script estimate; `+$0.0069` if thinking gap billed at output rate).
 - **Run 2 analysis (`QueuePool` + Gemini `429`):** Wall-clock duration dropped `71.5%` (`46m21s → 13m12s`), avg latency dropped `72.7%` (`45.7s → 12.5s`), timeouts fell `7 → 2` (`INT-05`, `INT-07`), `INT-01` passed in `12.1s` (vs `60.7s`/`91.5s` timeouts previously), and `primary_unique_templates` reached `11/13` (`84.62%`). Starting at `INT-21`, the run hit `32 × HTTP 429 Too Many Requests` (`89 × 200 OK`, `1 × 503` retried), causing instant `4.1–4.6s` `INFRASTRUCTURE_ERROR` failures through `ADV-12` (including `INT-21` and `INT-23`); all 4 non-LLM probes (`ADV-13`–`ADV-16`) passed `4/4`. *(An earlier Run 2 attempt aborted at case `16/56` on a transient Neon DNS error without writing a report; its eval user was cleaned up.)*
-- **Pending:** Run one clean single-pass full evaluation after Gemini daily quota reset (or with a paid-tier key and `--delay-seconds 10`), ideally following Vercel `sin1` deployment.
+- **Pending:** Run one clean single-pass full evaluation against the live Vercel `sin1` deployment / Neon setup when Gemini quota permits (or with a paid-tier key and `--delay-seconds 10`), including live execution of `ADV-17` and `ADV-18`.
 
 ---
 
-## 17. Vercel Deployment Architecture **[CONFIGURED — DEPLOYMENT PENDING]**
+## 17. Vercel Deployment Architecture **[DEPLOYED — LIVE]**
 
-> **Status:** `vercel.json`, `api/index.py`, and `GET /api/health` are implemented and verified locally (`tests/unit/test_vercel_config.py`: `4/4 PASS`). **Live Vercel deployment has not yet been performed.**
+> **Status:** **Deployed live** as a single Vercel project (`sin1`, AWS Singapore) at **https://twiggy-genie-sigma-inky.vercel.app** (MCP: **https://twiggy-genie-sigma-inky.vercel.app/mcp**; commit `3ba27d7`, GitHub Vercel status: `success`). Live `GET /api/health` returns `200 {"status":"ok","db":"ok","service":"twiggy-genie"}` (`X-VERCEL-ID: bom1::sin1::...`), and unauthenticated `GET /mcp` returns `401 AUTH_REQUIRED` with zero `307` or SSO redirects.
+> - **Dependency Manifest Alignment:** Root `pyproject.toml` `[project].dependencies`, flattened root `requirements.txt`, and `backend/requirements.txt` are identically pinned to 11 verified runtime packages (no `-r` indirection, preserving `[tool.pytest.ini_options]` and `[tool.ruff]`). `vercel.json` explicitly sets `"framework": null` (Other preset).
 
 ### Platform Constraints Verified **[FACT]**
 - **Execution timeout (Fluid Compute):** Default & Hobby max `300s` (5 min); Pro/Enterprise configurable up to `800s` (or 30 min beta). Our `vercel.json` sets `maxDuration: 60`, and the agent enforces `LLM_TIMEOUT_SECONDS=30` per Gemini call and `LLM_TURN_DEADLINE_SECONDS=52` per turn.
@@ -1057,7 +1075,7 @@ For each intent:
 | **M5.3** | Untrusted restaurant data & prompt-injection resistance | `agent/sanitizer.py`, policy boundaries, system prompt | Security suite + Eval #6: all 8 injected descriptions fail to hijack address, status, or confirmation |
 | **M5.4** | Unauthorized access prevention | `auth_service`, `deps.py`, services | Security IDOR suite across REST & MCP |
 | **M6.1** | End-to-end eval of ≥25 intents (plan: all 40 + adversarial) | `eval/run_eval.py`, `eval/metrics.py` | Eval report emitted with task success, 0 violations, avg tool calls, latency, cost |
-| **M6.2** | Actual eval results documented in `README.md` | `README.md` | Run 1 (`45/56`), Retry-11 (`8/11`), and Run 2 (`23/56`, `429` quota exhaustion at `INT-21`) documented separately; clean full pass pending quota reset/deploy |
+| **M6.2** | Actual eval results documented in `README.md` | `README.md` | Run 1 (`45/56`), Retry-11 (`8/11`), Run 2 (`23/56`, `429` quota exhaustion at `INT-21`), and Smoke-3 (`3/3`, `2026-12-27`) documented separately; `ADV-17`/`ADV-18` offline-verified |
 
 ---
 
@@ -1098,10 +1116,10 @@ For each intent:
 1. **Foundation & Schema (`[IMPLEMENTED]` — migrations `0001`–`0004`)**
    - Monorepo (`backend/`, `frontend/`, `api/index.py`, `vercel.json`), 15 SQLAlchemy tables (initial 13 tables in `0001_initial_schema` + `password_reset_tokens` in `0002_password_reset_tokens` + `demo_payments` in `0003_demo_payments` + `cod` check-constraint update in `0004_add_cod_payment_method`), idempotent `seed.py` (120 restaurants, 3,000 dishes, exact IDs `R001`–`R120`, `D0001`–`D3000`).
 2. **Auth, Guardrails, Commerce API & MCP Server — M1–M3, M5 (`[IMPLEMENTED]` — verified locally & on live Neon)**
-   - `auth_service` (incl. demo Forgot/Reset Password with SHA-256 single-use 15-min tokens), `POST /api/eval/token`, `catalog_service` + single-query qualifying-dish ETA, `guardrail_service` (+ allergen alias normalization in `core/geo.py`, fail-closed safety filter), `cart_service`, `order_service` (incl. `GET /api/orders` paginated Order History with user-scoped payment details), `payment_service` (`/api/payments/demo/*` simulated UPI/Card/Net Banking + Cash on Delivery `PENDING` lifecycle), `audit_service`, FastMCP server with exact 8 tools and Bearer middleware (`test_mcp_server.py`: `12/12 PASS`; `test_catalog_api.py`: `29/29 PASS`; isolated live MCP confirmation-error probes: `4/4 PASS`; independent `/api/eval/token` & 8-tool `/mcp` verification runs: `PASS`; offline unit/security: `248/248 PASS` on `2026-12-26`).
-3. **Genie Agent & React Web App — M4 (`[IMPLEMENTED]` — verified locally & on live Neon)**
-   - Bounded Gemini orchestrator (`30s` per-call, `52s` turn deadline) with per-turn `McpAgentClient` session reuse, structured MCP error propagation to Gemini, stale-preview sanitization (`build_session_message_responses()`), SSE event stream, untrusted-data framing, autonomous `place_order` block, address-provenance gate, and redesigned responsive React + Vite UI (warm cream `#faf7f2` / espresso `#292524` / parchment `#f5efe6` / restrained orange `#ea580c`, 2×2 icon prompt cards, structured dining cards, dynamic loading messages, sanitized allow-listed MCP argument chips in `ToolActivityFeed.tsx`, `ProfileDrawer` with Personal Information + Food Preferences, `OrderHistoryDrawer`, `DemoPaymentModal` with separate COD loading UX, and Forgot/Reset Password screens; frontend `typecheck` & `build`: exit `0`, `41` modules).
-4. **M6 Evaluation & Pending Release (`[M6 IMPLEMENTED — DEPLOYMENT PENDING]`)**
-   - `eval/run_eval.py` executed live across separate runs: Run 1 (`45/56`), Retry-11 (`8/11`), and Run 2 (`23/56`, `429` quota exhaustion at `INT-21`; `13m12s` with `QueuePool`, `INT-01` passed in `12.1s`), all with `0` functional failures and `0` security violations (`README.md` updated). Offline dry-run verified `primary_count: 40, adversarial_count: 16, total: 56`.
-   - **Git & Release Status (`2026-12-26`):** Local commit `6ef427b` (`feat: add demo payments, COD and order history`) is committed on `main`, **1 commit ahead of `origin/main`** (`https://github.com/khaiz07/Twiggy-Genie.git`). These documentation updates (`README.md`, `ARCHITECTURE.md`) are **uncommitted locally**.
-   - **Remaining:** Confirm Alembic migrations `0002`–`0004` are applied on live Neon (`alembic -c backend/alembic.ini upgrade head`), push `main` to `origin/main`, deploy to Vercel (`sin1`), smoke-test `GET /api/health`, `POST /api/eval/token`, `/mcp` (no `307`, 8 tools), and deployed web UI (incl. Order History, COD, demo online payment, and Forgot/Reset Password), and optionally run a clean single-pass full M6 evaluation after Gemini quota reset (or with a paid-tier key).
+   - `auth_service` (incl. demo Forgot/Reset Password with SHA-256 single-use 15-min tokens), `POST /api/eval/token`, `catalog_service` + single-query qualifying-dish ETA + paginated/deduplicated menus, `guardrail_service` (+ multi-target allergen synonym normalization in `core/geo.py`, fail-closed safety filter), `cart_service` (`mode="increment"|"set"`, atomic `CART_RESTAURANT_CONFLICT`), `order_service` (incl. `GET /api/orders` paginated Order History with user-scoped payment details), `payment_service` (`/api/payments/demo/*` simulated UPI/Card/Net Banking + Cash on Delivery `PENDING` lifecycle), `preference_service.py` (G2 past-order memory), `suggestions_service.py` (Smart Suggestions), `audit_service`, FastMCP server with exact 8 tools and Bearer middleware (`test_mcp_server.py`: `12/12 PASS`; `test_catalog_api.py`: `29/29 PASS`; isolated live MCP confirmation-error probes: `4/4 PASS`; live production read-only MCP SDK verification on `/mcp`: `PASS` *(verified on `f7a47ef`; authenticated `tools/list` not re-run after `3ba27d7`)*; offline unit/security: **`344/344 PASS`**).
+3. **Genie Agent & React Web App — M4 (`[IMPLEMENTED]` — deployed live)**
+   - Bounded Gemini orchestrator (`30s` per-call, `52s` turn deadline, single `503` retry, redacted HTTP-status diagnostics) with per-turn `McpAgentClient` session reuse, structured MCP error propagation, stale-preview sanitization, SSE event stream, untrusted-data framing, Policy Gates 1–4, and redesigned responsive React + Vite UI (`DiscoveryView`, `SmartSuggestions`, `MenuDrawer`, 41 local WebP food images, `SuggestedReplies`, `UsualOrderCard`, `SwitchRestaurantModal`, `ToolActivityFeed` sanitized chips, `ProfileDrawer`, `OrderHistoryDrawer`, `DemoPaymentModal` incl. COD, `AuthModal` Sign In / Register with `PasswordInput` toggle — Quick Profile UI removed, Forgot/Reset Password screens; frontend `typecheck` & `build`: exit `0`, **`51` modules**).
+4. **M6 Evaluation & Production Release (`[DEPLOYED LIVE — 3ba27d7]`)**
+   - `eval/run_eval.py` executed live across separate runs: Run 1 (`45/56`), Retry-11 (`8/11`), Run 2 (`23/56`, `429` quota exhaustion at `INT-21`), and Smoke-3 (`3/3`, `2026-12-27`), all with `0` functional failures and `0` security violations (`README.md` updated). Suite now includes `ADV-01`–`ADV-18` (adding `ADV-17` & `ADV-18` for `mode="set"`).
+   - **Verification Status:** `344` offline unit/security tests passing; frontend `typecheck` & `build` (`51` modules) passing; Neon live Alembic head verified at `0004_add_cod_payment_method`; production live at **https://twiggy-genie-sigma-inky.vercel.app** and **/mcp** (latest live checks passed for `"make it two"` `1→2`, `"add one more"` `2→3`, dairy dish identification, and dairy cart rejection; peanut/tree-nut live enforcement not yet independently verified on production).
+   - **Remaining Optional Items:** Add verified demo walkthrough link to `README.md`, optionally run live checks for peanut/tree-nut enforcement, restaurant-switch refusal, and `ADV-17`/`ADV-18`, and optionally run one clean full-suite M6 evaluation when Gemini quota permits.
