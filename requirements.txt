@@ -1,3 +1,25 @@
-# Root requirements pointer for Vercel Python Serverless runtime.
-# Canonical dependency list lives in backend/requirements.txt.
--r backend/requirements.txt
+# Flattened pinned runtime requirements for Vercel Python Serverless runtime.
+# Keep synchronized with pyproject.toml [project].dependencies and backend/requirements.txt.
+
+# Core API & ASGI
+fastapi==0.168.4
+uvicorn[standard]==0.58.0
+pydantic==2.14.4
+pydantic-settings==2.16.4
+
+# Database (PostgreSQL / Neon)
+sqlalchemy==2.1.10
+alembic==1.20.1
+psycopg[binary]==3.3.10
+
+# Security & Auth
+argon2-cffi==23.1.0
+
+# MCP Server (Official Python SDK)
+mcp==1.30.0
+
+# AI Agent (Gemini SDK)
+google-genai==1.75.0
+
+# HTTP Client
+httpx==0.29.0

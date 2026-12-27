@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import re
+import tomllib
 from pathlib import Path
 from unittest.mock import patch
 
@@ -19,6 +20,7 @@ def test_vercel_json_routing_and_build_config() -> None:
     config = json.loads(vercel_path.read_text(encoding="utf-8"))
 
     assert "trailingSlash" not in config
+    assert "framework" in config and config["framework"] is None
     assert config["outputDirectory"] == "frontend/dist"
     assert "frontend" in config["buildCommand"]
     assert "api/index.py" in config["functions"]
@@ -42,8 +44,32 @@ def test_vercel_json_routing_and_build_config() -> None:
 
 def test_root_requirements_and_api_entrypoint() -> None:
     req_path = REPO_ROOT / "requirements.txt"
+    backend_req_path = REPO_ROOT / "backend" / "requirements.txt"
+    pyproject_path = REPO_ROOT / "pyproject.toml"
     assert req_path.exists()
-    assert "-r backend/requirements.txt" in req_path.read_text(encoding="utf-8")
+    assert backend_req_path.exists()
+    assert pyproject_path.exists()
+
+    def _parse_req(path: Path) -> list[str]:
+        return [
+            line.strip()
+            for line in path.read_text(encoding="utf-8").splitlines()
+            if line.strip() and not line.strip().startswith("#")
+        ]
+
+    root_deps = _parse_req(req_path)
+    backend_deps = _parse_req(backend_req_path)
+    pyproject_data = tomllib.loads(pyproject_path.read_text(encoding="utf-8"))
+    pyproject_deps = pyproject_data["project"]["dependencies"]
+
+    # Root requirements must be flattened (no -r indirection) and kept identical across manifests.
+    assert not any(dep.startswith("-r ") for dep in root_deps)
+    assert root_deps == backend_deps == pyproject_deps
+    assert "pytest" in pyproject_data["tool"]
+    assert "ruff" in pyproject_data["tool"]
+    dep_names = {re.split(r"[\[\]=<>!~]", dep, maxsplit=1)[0].lower() for dep in root_deps}
+    for required in ("fastapi", "mcp", "google-genai", "sqlalchemy", "psycopg", "alembic", "argon2-cffi", "httpx"):
+        assert required in dep_names
 
     import api.index as entrypoint
 
