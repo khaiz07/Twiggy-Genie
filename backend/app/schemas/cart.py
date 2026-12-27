@@ -3,7 +3,7 @@ from __future__ import annotations
 import uuid
 from typing import Any, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 MAX_CART_ITEM_QUANTITY = 50
 AddCartMode = Literal["increment", "set"]
@@ -21,9 +21,10 @@ class AddCartItemRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     dish_id: str = Field(min_length=1, max_length=64)
-    quantity: int = 1
+    quantity: int | None = None
     replace_cart: bool = False
     mode: AddCartMode = "increment"
+    replace_dish_id: str | None = Field(default=None, max_length=64)
 
     @field_validator("dish_id", mode="before")
     @classmethod
@@ -35,9 +36,23 @@ class AddCartItemRequest(BaseModel):
             raise ValueError("dish_id must not be blank.")
         return clean
 
+    @field_validator("replace_dish_id", mode="before")
+    @classmethod
+    def _v_replace_dish_id(cls, value: Any) -> str | None:
+        if value is None:
+            return None
+        if not isinstance(value, str):
+            raise ValueError("replace_dish_id must be a string.")
+        clean = value.strip()
+        if not clean:
+            raise ValueError("replace_dish_id must not be blank.")
+        return clean
+
     @field_validator("quantity", mode="before")
     @classmethod
-    def _v_quantity(cls, value: Any) -> int:
+    def _v_quantity(cls, value: Any) -> int | None:
+        if value is None:
+            return None
         return _validate_int_range(value, field_name="quantity", min_val=1, max_val=MAX_CART_ITEM_QUANTITY)
 
     @field_validator("replace_cart", mode="before")
@@ -56,6 +71,12 @@ class AddCartItemRequest(BaseModel):
         if clean not in ("increment", "set"):
             raise ValueError("mode must be 'increment' or 'set'.")
         return clean
+
+    @model_validator(mode="after")
+    def _default_quantity_when_not_replacing(self) -> AddCartItemRequest:
+        if self.replace_dish_id is None and self.quantity is None:
+            self.quantity = 1
+        return self
 
 
 class UpdateCartItemRequest(BaseModel):

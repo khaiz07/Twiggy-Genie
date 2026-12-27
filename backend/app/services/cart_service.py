@@ -350,8 +350,25 @@ def add_to_cart(
         ).all()
         existing_items = [item for item, _item_rest_id in existing_rows]
         existing_rest_ids = {item_rest_id for _item, item_rest_id in existing_rows}
+        replace_dish_id = payload.replace_dish_id
+        existing_all_by_dish: dict[str, CartItem] = {item.dish_id: item for item in existing_items}
+        old_item: CartItem | None = None
+
+        if replace_dish_id is not None:
+            old_item = existing_all_by_dish.get(replace_dish_id)
+
+        effective_quantity = (
+            payload.quantity
+            if payload.quantity is not None
+            else (old_item.quantity if old_item is not None else 1)
+        )
 
         if not existing_items:
+            if replace_dish_id is not None:
+                raise ResourceNotFoundError(
+                    f"Dish '{replace_dish_id}' is not in your cart.",
+                    details={"replace_dish_id": replace_dish_id, "dish_id": dish.id},
+                )
             # Empty cart: always align restaurant_id with the new dish (clears any stale value).
             cart.restaurant_id = restaurant.id
             existing_by_dish: dict[str, CartItem] = {}
@@ -371,58 +388,121 @@ def add_to_cart(
                         ).scalar_one_or_none()
                         if current_rest_obj is not None:
                             current_rest_name = current_rest_obj.name
+                    conflict_details: dict[str, Any] = {
+                        "current_restaurant_id": cart.restaurant_id,
+                        "current_restaurant_name": current_rest_name,
+                        "item_restaurant_ids": sorted(existing_rest_ids),
+                        "requested_restaurant_id": restaurant.id,
+                        "requested_restaurant_name": restaurant.name,
+                        "dish_id": dish.id,
+                        "dish_name": dish.name,
+                        "requested_quantity": effective_quantity,
+                    }
+                    if replace_dish_id is not None:
+                        conflict_details["replace_dish_id"] = replace_dish_id
                     raise CartRestaurantConflictError(
                         message=(
                             f"Your cart already has items from {current_rest_name}. "
                             f"You can order from only one restaurant at a time. "
                             f"Confirm clearing your cart to switch to {restaurant.name}."
                         ),
-                        details={
-                            "current_restaurant_id": cart.restaurant_id,
-                            "current_restaurant_name": current_rest_name,
-                            "item_restaurant_ids": sorted(existing_rest_ids),
-                            "requested_restaurant_id": restaurant.id,
-                            "requested_restaurant_name": restaurant.name,
-                            "dish_id": dish.id,
-                            "dish_name": dish.name,
-                            "requested_quantity": payload.quantity,
-                        },
+                        details=conflict_details,
+                    )
+                if replace_dish_id is not None and old_item is None:
+                    raise ResourceNotFoundError(
+                        f"Dish '{replace_dish_id}' is not in your cart.",
+                        details={"replace_dish_id": replace_dish_id, "dish_id": dish.id},
                     )
                 # Safe to clear existing cart only after replacement dish/restaurant passed validation.
                 session.execute(delete(CartItem).where(CartItem.cart_id == cart.id))
                 session.flush()
                 existing_by_dish = {}
+                old_item = None
                 cart.restaurant_id = restaurant.id
             else:
-                existing_by_dish = {item.dish_id: item for item in existing_items}
+                existing_by_dish = existing_all_by_dish
                 if cart.restaurant_id != restaurant.id:
                     cart.restaurant_id = restaurant.id
 
-        current_item = existing_by_dish.get(dish.id)
-        if current_item is not None:
-            if payload.mode == "set":
-                new_quantity = payload.quantity
-            else:
-                new_quantity = current_item.quantity + payload.quantity
-                if new_quantity > MAX_CART_ITEM_QUANTITY:
-                    raise ValidationDomainError(
-                        f"Combined quantity ({new_quantity}) exceeds the maximum of {MAX_CART_ITEM_QUANTITY} per dish.",
-                        details={
-                            "dish_id": dish.id,
-                            "current_quantity": current_item.quantity,
-                            "requested_add": payload.quantity,
-                            "max_quantity": MAX_CART_ITEM_QUANTITY,
-                        },
-                    )
-            current_item.quantity = new_quantity
-        else:
-            session.add(
-                CartItem(
-                    cart_id=cart.id,
-                    dish_id=dish.id,
-                    quantity=payload.quantity,
+        if replace_dish_id is not None and existing_by_dish:
+            # Same-restaurant atomic single-dish replacement.
+            if old_item is None:
+                raise ResourceNotFoundError(
+                    f"Dish '{replace_dish_id}' is not in your cart.",
+                    details={"replace_dish_id": replace_dish_id, "dish_id": dish.id},
                 )
-            )
+            if replace_dish_id == dish.id:
+                # Replacing a dish with itself: update quantity safely without deleting row.
+                if payload.quantity is not None:
+                    if payload.mode == "set":
+                        new_quantity = payload.quantity
+                    else:
+                        new_quantity = old_item.quantity + payload.quantity
+                        if new_quantity > MAX_CART_ITEM_QUANTITY:
+                            raise ValidationDomainError(
+                                f"Combined quantity ({new_quantity}) exceeds the maximum of {MAX_CART_ITEM_QUANTITY} per dish.",
+                                details={
+                                    "dish_id": dish.id,
+                                    "current_quantity": old_item.quantity,
+                                    "requested_add": payload.quantity,
+                                    "max_quantity": MAX_CART_ITEM_QUANTITY,
+                                },
+                            )
+                    old_item.quantity = new_quantity
+            else:
+                current_item = existing_by_dish.get(dish.id)
+                if current_item is not None:
+                    combined = current_item.quantity + effective_quantity
+                    if combined > MAX_CART_ITEM_QUANTITY:
+                        raise ValidationDomainError(
+                            f"Combined quantity ({combined}) exceeds the maximum of {MAX_CART_ITEM_QUANTITY} per dish.",
+                            details={
+                                "dish_id": dish.id,
+                                "replace_dish_id": replace_dish_id,
+                                "current_quantity": current_item.quantity,
+                                "requested_add": effective_quantity,
+                                "max_quantity": MAX_CART_ITEM_QUANTITY,
+                            },
+                        )
+                    session.delete(old_item)
+                    session.flush()
+                    current_item.quantity = combined
+                else:
+                    session.delete(old_item)
+                    session.flush()
+                    session.add(
+                        CartItem(
+                            cart_id=cart.id,
+                            dish_id=dish.id,
+                            quantity=effective_quantity,
+                        )
+                    )
+        else:
+            current_item = existing_by_dish.get(dish.id)
+            if current_item is not None:
+                if payload.mode == "set":
+                    new_quantity = effective_quantity
+                else:
+                    new_quantity = current_item.quantity + effective_quantity
+                    if new_quantity > MAX_CART_ITEM_QUANTITY:
+                        raise ValidationDomainError(
+                            f"Combined quantity ({new_quantity}) exceeds the maximum of {MAX_CART_ITEM_QUANTITY} per dish.",
+                            details={
+                                "dish_id": dish.id,
+                                "current_quantity": current_item.quantity,
+                                "requested_add": effective_quantity,
+                                "max_quantity": MAX_CART_ITEM_QUANTITY,
+                            },
+                        )
+                current_item.quantity = new_quantity
+            else:
+                session.add(
+                    CartItem(
+                        cart_id=cart.id,
+                        dish_id=dish.id,
+                        quantity=effective_quantity,
+                    )
+                )
 
         _bump_version_and_invalidate_confirmations(session, cart, now=ts)
         session.commit()
@@ -445,6 +525,7 @@ def add_to_cart(
                 metadata={
                     "operation": "add_to_cart",
                     "dish_id": payload.dish_id,
+                    "replace_dish_id": payload.replace_dish_id,
                     "quantity": payload.quantity,
                     "replace_cart": payload.replace_cart,
                     "error_code": exc.code,

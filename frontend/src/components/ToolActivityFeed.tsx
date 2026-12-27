@@ -36,6 +36,8 @@ const ALLOWED_ARG_FORMATTERS: Record<string, (value: unknown) => string | null> 
     typeof v === "string" && SAFE_ID_RE.test(v.trim()) ? `restaurant_id: ${v.trim()}` : null,
   dish_id: (v) =>
     typeof v === "string" && SAFE_ID_RE.test(v.trim()) ? `dish_id: ${v.trim()}` : null,
+  replace_dish_id: (v) =>
+    typeof v === "string" && SAFE_ID_RE.test(v.trim()) ? `replace_dish_id: ${v.trim()}` : null,
   order_id: (v) =>
     typeof v === "string" && SAFE_ID_RE.test(v.trim()) ? `order_id: ${v.trim()}` : null,
   quantity: (v) => (isSafeInt(v) && v >= 0 ? `quantity: ${v}` : null),
@@ -53,6 +55,7 @@ const DISPLAY_ORDER = [
   "max_eta",
   "restaurant_id",
   "dish_id",
+  "replace_dish_id",
   "quantity",
   "replace_cart",
   "order_id",

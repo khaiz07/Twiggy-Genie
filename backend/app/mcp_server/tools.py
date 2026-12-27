@@ -233,17 +233,25 @@ def register_tools(mcp: FastMCP) -> None:
     @mcp.tool(
         name="add_to_cart",
         description=(
-            "Add a dish to or update its quantity in the authenticated user's cart. Use "
-            "mode='increment' (default) to add to the existing quantity (e.g., 'add one more') "
-            "or mode='set' to set the exact absolute quantity (e.g., 'make it two', 'change "
-            "quantity to 2'). Enforces restaurant availability (`is_open`), dietary restrictions, "
+            "Add a dish, update its quantity, or atomically replace one existing cart dish in the "
+            "authenticated user's cart. Use mode='increment' (default) to add to the existing quantity "
+            "(e.g., 'add one more') or mode='set' to set the exact absolute quantity (e.g., 'make it "
+            "two'). Pass replace_dish_id to atomically swap one existing cart dish for dish_id within "
+            "the same restaurant while preserving unrelated items (inherits the old dish's quantity if "
+            "quantity is omitted). Enforces restaurant availability (`is_open`), dietary restrictions, "
             "Jain flag, allergens, and single-restaurant cart rules."
         ),
         structured_output=True,
     )
     async def add_to_cart(
         dish_id: str = Field(description="Canonical dish ID (e.g., D0001)."),
-        quantity: int = Field(default=1, description="Quantity to add or set (1 to 50)."),
+        quantity: int | None = Field(
+            default=None,
+            description=(
+                "Quantity to add or set (1 to 50). Defaults to 1 when adding normally, or inherits "
+                "the replaced dish's quantity when replace_dish_id is provided."
+            ),
+        ),
         replace_cart: bool = Field(
             default=False,
             description="Set true to replace cart items when switching restaurants.",
@@ -255,18 +263,25 @@ def register_tools(mcp: FastMCP) -> None:
                 "'set' replaces the item's quantity with the exact value given."
             ),
         ),
+        replace_dish_id: str | None = Field(
+            default=None,
+            description=(
+                "Optional canonical dish ID currently in the cart to atomically replace with "
+                "dish_id while preserving unrelated cart items in the same restaurant."
+            ),
+        ),
     ) -> CartResponse:
         request_id = get_mcp_request_id()
-        validated: AddToCartInput = _validate_model(
-            AddToCartInput,
-            {
-                "dish_id": dish_id,
-                "quantity": quantity,
-                "replace_cart": replace_cart,
-                "mode": mode,
-            },
-            request_id,
-        )
+        raw_args: dict[str, Any] = {
+            "dish_id": dish_id,
+            "replace_cart": replace_cart,
+            "mode": mode,
+        }
+        if quantity is not None:
+            raw_args["quantity"] = quantity
+        if replace_dish_id is not None:
+            raw_args["replace_dish_id"] = replace_dish_id
+        validated: AddToCartInput = _validate_model(AddToCartInput, raw_args, request_id)
         return await _run_service_in_thread(
             lambda session, principal, rid: cart_service.add_to_cart(
                 session, principal, validated, request_id=rid, channel="mcp"

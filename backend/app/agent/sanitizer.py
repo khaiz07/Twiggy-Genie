@@ -271,6 +271,7 @@ def compact_tool_payload_for_llm(tool_name: str, payload: Any, *, ok: bool = Tru
                 "name": i.get("name"),
                 "veg_type": i.get("veg_type"),
                 "jain_friendly": i.get("jain_friendly"),
+                "spice_level": i.get("spice_level"),
                 "allergens": i.get("allergens"),
                 "unit_price": i.get("unit_price"),
                 "quantity": i.get("quantity"),
