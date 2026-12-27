@@ -1,5 +1,15 @@
-import { useEffect, useRef, useState, type FormEvent } from "react";
-import type { ChatMessage, ChatSession, OrderPreviewResponse, ReconfirmData } from "../types";
+import { useEffect, useMemo, useRef, useState, type FormEvent } from "react";
+import type {
+  CartResponse,
+  ChatMessage,
+  ChatSession,
+  OrderPreviewResponse,
+  OrderTrackingData,
+  PreferenceMemoryData,
+  ReconfirmData,
+  UserProfile,
+} from "../types";
+import { buildSuggestedReplies } from "../utils/suggestedReplies";
 import {
   AlertTriangleIcon,
   ClockIcon,
@@ -13,11 +23,16 @@ import {
 } from "./Icons";
 import MessageContent from "./MessageContent";
 import OrderPreviewCard from "./OrderPreviewCard";
+import SuggestedReplies from "./SuggestedReplies";
+import UsualOrderCard from "./UsualOrderCard";
 
 interface Props {
   sessions: ChatSession[];
   activeSessionId: string | null;
   messages: ChatMessage[];
+  cart?: CartResponse | null;
+  activeOrder?: OrderTrackingData | null;
+  profile?: UserProfile | null;
   activePreview: OrderPreviewResponse | null;
   reconfirm: ReconfirmData | null;
   streaming: boolean;
@@ -70,6 +85,9 @@ export default function ChatPanel({
   sessions,
   activeSessionId,
   messages,
+  cart = null,
+  activeOrder = null,
+  profile = null,
   activePreview,
   reconfirm,
   streaming,
@@ -86,6 +104,27 @@ export default function ChatPanel({
   const [input, setInput] = useState("");
   const endRef = useRef<HTMLDivElement | null>(null);
   const activeSession = sessions.find((s) => s.id === activeSessionId);
+
+  const lastAssistantId = useMemo(() => {
+    for (let i = messages.length - 1; i >= 0; i--) {
+      if (messages[i].role === "assistant") return messages[i].id;
+    }
+    return null;
+  }, [messages]);
+
+  const suggestedReplies = useMemo(() => {
+    if (!lastAssistantId) return [];
+    const target = messages.find((m) => m.id === lastAssistantId);
+    if (!target) return [];
+    return buildSuggestedReplies({
+      messages,
+      targetMessage: target,
+      cart,
+      activePreview,
+      activeOrder,
+      profile,
+    });
+  }, [messages, lastAssistantId, cart, activePreview, activeOrder, profile]);
 
   useEffect(() => {
     endRef.current?.scrollIntoView({ behavior: "smooth", block: "end" });
@@ -199,6 +238,20 @@ export default function ChatPanel({
                   </span>
                 ))}
               </div>
+            )}
+            {msg.ui_payload?.type === "preference_memory" && msg.ui_payload.data != null && (
+              <UsualOrderCard
+                memory={msg.ui_payload.data as PreferenceMemoryData}
+                busy={streaming}
+                onApproveAdd={onSendMessage}
+              />
+            )}
+            {msg.id === lastAssistantId && suggestedReplies.length > 0 && (
+              <SuggestedReplies
+                suggestions={suggestedReplies}
+                disabled={streaming}
+                onSelect={onSendMessage}
+              />
             )}
           </article>
         ))}

@@ -15,6 +15,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import re
 import time
 import uuid
 from collections.abc import AsyncIterator, Callable
@@ -41,7 +42,7 @@ from backend.app.core.principal import Principal
 from backend.app.db import get_session_factory
 from backend.app.models.chat import ChatMessage, ChatSession
 from backend.app.schemas.chat import ChatUiAction, SendChatMessageRequest
-from backend.app.services import chat_service
+from backend.app.services import chat_service, preference_service
 from backend.app.services.audit_service import persist_isolated_audit_event
 
 logger = logging.getLogger(__name__)
@@ -109,7 +110,25 @@ def _summarize_tool_result(tool_name: str, ok: bool, data: dict[str, Any]) -> st
     if tool_name == "get_menu":
         rest = data.get("restaurant") or {}
         status = "open" if rest.get("is_open") else "closed"
-        return f"Loaded {data.get('total_dishes', 0)} dishes for {rest.get('name', rest.get('id', ''))} ({status})."
+        total = int(data.get("total_dishes", 0) or 0)
+        qualifying = data.get("qualifying_dish_count")
+        filtered_out = data.get("filtered_out_count")
+        returned = data.get("returned_count")
+        offset = int(data.get("offset", 0) or 0)
+        has_more = bool(data.get("has_more", False))
+        next_offset = data.get("next_offset")
+        rid = rest.get("id", "")
+        rname = rest.get("name", rid)
+        if isinstance(qualifying, int) and isinstance(returned, int):
+            scope = "qualifying" if data.get("qualifying_only") else "menu"
+            range_txt = f"{offset + 1}-{offset + returned}" if returned > 0 else "0"
+            extra = f", next_offset={next_offset}" if has_more and next_offset is not None else ""
+            filt_txt = f", {filtered_out} filtered out" if isinstance(filtered_out, int) and filtered_out > 0 else ""
+            return (
+                f"Loaded {range_txt} ({returned} returned) {scope} dishes for {rname} ({rid}, {status}): "
+                f"{qualifying} qualifying of {total} total{filt_txt}{extra}."
+            )
+        return f"Loaded {total} dishes for {rname} ({status})."
     if tool_name in ("add_to_cart", "view_cart"):
         return f"Cart has {data.get('item_count', 0)} item(s), total ₹{data.get('total_amount', 0)}."
     if tool_name == "preview_order":
@@ -135,6 +154,277 @@ def _sanitize_tool_args_for_trace(args: dict[str, Any]) -> dict[str, Any]:
     return safe
 
 
+_DISH_ID_PATTERN = re.compile(r"\bD\d+\b")
+_EXPLICIT_SWITCH_PATTERNS: tuple[re.Pattern[str], ...] = (
+    re.compile(r"\bclear\s+(?:my\s+|the\s+)?cart\b", re.I),
+    re.compile(r"\breplace\s+(?:my\s+|the\s+)?cart\b", re.I),
+    re.compile(r"\bswitch\s+(?:restaurants?|to\b)", re.I),
+    re.compile(r"\bclear\s+and\s+add\b", re.I),
+    re.compile(r"\bdiscard\s+(?:my\s+|the\s+)?cart\b", re.I),
+    re.compile(r"\bempty\s+(?:my\s+|the\s+)?cart\b", re.I),
+    re.compile(r"\bstart\s+a?\s*new\s+cart\b", re.I),
+)
+
+
+def user_explicitly_confirmed_cart_switch(text: str | None) -> bool:
+    """Return True only when the user explicitly authorized clearing/switching restaurants.
+
+    An ordinary 'yes', 'ok', or 'add pizza from Domino's' returns False so Genie can
+    never silently wipe an existing restaurant's cart.
+    """
+    if not isinstance(text, str) or not text.strip():
+        return False
+    return any(pat.search(text) for pat in _EXPLICIT_SWITCH_PATTERNS)
+
+
+def _extract_menu_continuation_states(history: list[ChatMessage]) -> dict[str, dict[str, Any]]:
+    """Derive exact per-restaurant menu pagination state strictly from persisted `tool_calls`.
+
+    Never reads or trusts assistant prose messages for dish IDs, offsets, or counts.
+    """
+    states: dict[str, dict[str, Any]] = {}
+    for msg in history:
+        if msg.role != "assistant" or not isinstance(msg.tool_calls, list):
+            continue
+        for tc in msg.tool_calls:
+            if not isinstance(tc, dict) or tc.get("name") != "get_menu" or not tc.get("ok"):
+                continue
+            meta = tc.get("menu_meta")
+            if not isinstance(meta, dict):
+                continue
+            rid = str(meta.get("restaurant_id") or "").strip()
+            if not rid:
+                continue
+            state = states.setdefault(
+                rid,
+                {
+                    "restaurant_id": rid,
+                    "displayed_dish_ids": [],
+                    "total_dishes": None,
+                    "qualifying_dish_count": None,
+                    "filtered_out_count": None,
+                    "unavailable_count": None,
+                    "qualifying_only": False,
+                    "last_offset": 0,
+                    "last_limit": None,
+                    "has_more": False,
+                    "next_offset": None,
+                    "menu_complete": False,
+                },
+            )
+            seen = set(state["displayed_dish_ids"])
+            for did in meta.get("dish_ids") or []:
+                if isinstance(did, str) and did not in seen:
+                    state["displayed_dish_ids"].append(did)
+                    seen.add(did)
+            state["total_dishes"] = meta.get("total_dishes", state["total_dishes"])
+            state["qualifying_dish_count"] = meta.get(
+                "qualifying_dish_count", state["qualifying_dish_count"]
+            )
+            state["filtered_out_count"] = meta.get("filtered_out_count", state["filtered_out_count"])
+            state["unavailable_count"] = meta.get("unavailable_count", state["unavailable_count"])
+            state["qualifying_only"] = bool(meta.get("qualifying_only", state["qualifying_only"]))
+            state["last_offset"] = int(meta.get("offset") or 0)
+            state["last_limit"] = meta.get("limit")
+            state["has_more"] = bool(meta.get("has_more", False))
+            state["next_offset"] = meta.get("next_offset")
+            state["menu_complete"] = bool(meta.get("menu_complete", False))
+    return states
+
+
+def _build_menu_meta(
+    data: dict[str, Any],
+    *,
+    prior_displayed_ids: list[str],
+    duplicate_auto_corrected: bool = False,
+) -> dict[str, Any]:
+    rest = data.get("restaurant") or {}
+    rid = str(rest.get("id") or "").strip()
+    dishes = [d for d in (data.get("dishes") or []) if isinstance(d, dict) and isinstance(d.get("id"), str)]
+    batch_ids = [str(d["id"]) for d in dishes]
+
+    prior_set = set(prior_displayed_ids)
+    cumulative: list[str] = list(prior_displayed_ids)
+    seen = set(cumulative)
+    new_ids: list[str] = []
+    for did in batch_ids:
+        if did not in seen:
+            cumulative.append(did)
+            seen.add(did)
+        if did not in prior_set and did not in new_ids:
+            new_ids.append(did)
+
+    qualifying_only = bool(data.get("qualifying_only", False))
+    has_more = bool(data.get("has_more", False))
+    total_dishes = int(data.get("total_dishes", 0) or 0)
+    qualifying_count = data.get("qualifying_dish_count")
+    target_count = (
+        int(qualifying_count)
+        if qualifying_only and isinstance(qualifying_count, int)
+        else total_dishes
+    )
+    menu_complete = (not has_more) and len(cumulative) >= target_count
+
+    qualifying_prices = [
+        int(d["price"])
+        for d in dishes
+        if isinstance(d.get("price"), (int, float))
+        and not isinstance(d.get("price"), bool)
+        and d.get("qualifies_for_profile") is not False
+    ]
+    has_jain_dish = any(
+        d.get("jain_friendly") is True and d.get("qualifies_for_profile") is not False
+        for d in dishes
+    )
+    has_mild_option = any(
+        isinstance(d.get("spice_level"), int)
+        and not isinstance(d.get("spice_level"), bool)
+        and int(d["spice_level"]) <= 1
+        and d.get("qualifies_for_profile") is not False
+        for d in dishes
+    )
+
+    return {
+        "restaurant_id": rid,
+        "restaurant_name": rest.get("name", rid),
+        "is_open": bool(rest.get("is_open", True)),
+        "orderable": bool(rest.get("orderable", rest.get("is_open", True))),
+        "dish_ids": batch_ids,
+        "new_dish_ids": new_ids,
+        "displayed_dish_ids": cumulative,
+        "total_dishes": total_dishes,
+        "qualifying_dish_count": qualifying_count,
+        "filtered_out_count": data.get("filtered_out_count"),
+        "unavailable_count": data.get("unavailable_count"),
+        "offset": int(data.get("offset") or 0),
+        "limit": data.get("limit"),
+        "qualifying_only": qualifying_only,
+        "has_more": has_more,
+        "next_offset": data.get("next_offset"),
+        "menu_complete": menu_complete,
+        "duplicate_auto_corrected": duplicate_auto_corrected,
+        "has_jain_dish": has_jain_dish,
+        "has_mild_option": has_mild_option,
+        "min_qualifying_price": min(qualifying_prices) if qualifying_prices else None,
+        "max_qualifying_price": max(qualifying_prices) if qualifying_prices else None,
+    }
+
+
+def _dish_id_order_index(dish_id: str) -> tuple[int, int, str]:
+    digits = "".join(ch for ch in dish_id if ch.isdigit())
+    return (0, int(digits), dish_id) if digits else (1, 0, dish_id)
+
+
+def format_authoritative_menu_batch(
+    data: dict[str, Any],
+    *,
+    menu_meta: dict[str, Any],
+) -> str:
+    """Format a deterministic, zero-hallucination menu batch directly from MCP output."""
+    rest = data.get("restaurant") or {}
+    rname = rest.get("name") or menu_meta.get("restaurant_name") or menu_meta.get("restaurant_id")
+    rid = rest.get("id") or menu_meta.get("restaurant_id")
+    dishes = sorted(
+        [d for d in (data.get("dishes") or []) if isinstance(d, dict) and isinstance(d.get("id"), str)],
+        key=lambda d: _dish_id_order_index(str(d["id"])),
+    )
+    total = int(menu_meta.get("total_dishes") or 0)
+    qualifying = menu_meta.get("qualifying_dish_count")
+    filtered_out = int(menu_meta.get("filtered_out_count") or 0)
+    unavailable = int(menu_meta.get("unavailable_count") or 0)
+    offset = int(menu_meta.get("offset") or 0)
+    qualifying_only = bool(menu_meta.get("qualifying_only", False))
+    has_more = bool(menu_meta.get("has_more", False))
+    next_offset = menu_meta.get("next_offset")
+    menu_complete = bool(menu_meta.get("menu_complete", False))
+
+    scope_label = "qualifying" if qualifying_only else "menu"
+    target_total = int(qualifying) if qualifying_only and isinstance(qualifying, int) else total
+    if not dishes:
+        return (
+            f"No additional {scope_label} dishes remain for **{rname}** ({rid}). "
+            f"({qualifying if qualifying is not None else total} qualifying of {total} total"
+            f"{f', {filtered_out} filtered out by your profile' if filtered_out else ''}.)"
+        )
+
+    start_num = offset + 1
+    end_num = offset + len(dishes)
+    lines: list[str] = [
+        f"Here are dishes **{start_num}–{end_num} of {target_total}** {scope_label} items at **{rname}** ({rid}):"
+    ]
+    for idx, dish in enumerate(dishes, start=start_num):
+        tags: list[str] = [str(dish.get("veg_type", ""))]
+        if dish.get("jain_friendly"):
+            tags.append("Jain-friendly")
+        allergens = dish.get("allergens") or []
+        alg_text = f" · Allergens: {', '.join(allergens)}" if allergens else ""
+        eta = dish.get("estimated_eta_minutes")
+        eta_text = f", ETA ~{eta} min" if eta is not None else ""
+        lines.append(
+            f"{idx}. **{dish.get('name')}** (`{dish.get('id')}`) — ₹{dish.get('price')} "
+            f"({', '.join(t for t in tags if t)}{eta_text}, prep {dish.get('prep_minutes')}m{alg_text})"
+        )
+
+    meta_bits = [f"{total} total menu items"]
+    if isinstance(qualifying, int):
+        meta_bits.append(f"{qualifying} qualifying for your profile")
+    if filtered_out > 0:
+        meta_bits.append(f"{filtered_out} filtered out")
+    if unavailable > 0:
+        meta_bits.append(f"{unavailable} unavailable (restaurant closed)")
+    lines.append("")
+    lines.append(f"*{' · '.join(meta_bits)}.*")
+
+    if has_more and next_offset is not None:
+        lines.append(
+            f"Showing {start_num}–{end_num} of {target_total} {scope_label} dishes. "
+            "Say **show more** for the next batch or **show all** to view the rest."
+        )
+    elif menu_complete:
+        lines.append(f"All **{target_total}** {scope_label} dishes have now been displayed.")
+    return "\n".join(lines)
+
+
+def reconcile_menu_reply_with_authoritative_data(
+    reply_text: str,
+    *,
+    latest_menu_data: dict[str, Any],
+    latest_menu_meta: dict[str, Any],
+    prior_displayed_ids: list[str],
+) -> tuple[str, bool]:
+    """Verify Gemini's reply against authoritative MCP `get_menu` output.
+
+    If the LLM repeated a previously displayed dish ID, cited any dish ID absent
+    from the authoritative batch (e.g. a nonveg dish leaking into a veg batch),
+    or scrambled ascending ID order, replace with the exact deterministic batch.
+    """
+    mentioned = _DISH_ID_PATTERN.findall(reply_text or "")
+    if not mentioned:
+        return reply_text, False
+
+    batch_ids = [str(d) for d in (latest_menu_meta.get("dish_ids") or [])]
+    batch_set = set(batch_ids)
+    prior_set = set(prior_displayed_ids)
+
+    repeated_prior = any(did in prior_set and did not in batch_set for did in mentioned)
+    invalid_or_disqualified = any(did not in batch_set for did in mentioned)
+    dup_in_reply = len(mentioned) != len(set(mentioned))
+
+    # Preserve order check strictly over distinct mentioned IDs present in this batch.
+    mentioned_batch_seq = [did for did in mentioned if did in batch_set]
+    expected_pos = {did: idx for idx, did in enumerate(batch_ids)}
+    out_of_order = [expected_pos[did] for did in mentioned_batch_seq] != sorted(
+        expected_pos[did] for did in mentioned_batch_seq
+    )
+
+    if repeated_prior or invalid_or_disqualified or dup_in_reply or out_of_order:
+        return (
+            format_authoritative_menu_batch(latest_menu_data, menu_meta=latest_menu_meta),
+            True,
+        )
+    return reply_text, False
+
+
 def _build_gemini_history(history: list[ChatMessage]) -> list[types.Content]:
     contents: list[types.Content] = []
     for msg in history[-MAX_MODEL_HISTORY_MESSAGES:]:
@@ -158,6 +448,24 @@ def _build_gemini_history(history: list[ChatMessage]) -> list[types.Content]:
                         f"[Placed order: order_number={od.get('order_number')}, order_id={od.get('id')}, "
                         f"status={od.get('status')}]"
                     )
+            if isinstance(msg.tool_calls, list):
+                for tc in msg.tool_calls:
+                    if isinstance(tc, dict) and tc.get("name") == "get_menu" and tc.get("ok"):
+                        tc_args = tc.get("args") or {}
+                        tc_summary = tc.get("summary") or ""
+                        tc_meta = tc.get("menu_meta") or {}
+                        disp_ids = tc_meta.get("displayed_dish_ids") or tc_meta.get("dish_ids") or []
+                        ids_note = f", displayed_dish_ids={disp_ids}" if disp_ids else ""
+                        next_off = tc_meta.get("next_offset")
+                        has_more = tc_meta.get("has_more")
+                        comp = tc_meta.get("menu_complete")
+                        ctx_notes.append(
+                            f"[Previous menu lookup: restaurant_id={tc_meta.get('restaurant_id') or tc_args.get('restaurant_id')}, "
+                            f"offset={tc_meta.get('offset', tc_args.get('offset', 0))}, "
+                            f"limit={tc_meta.get('limit', tc_args.get('limit'))}, "
+                            f"qualifying_only={tc_meta.get('qualifying_only', tc_args.get('qualifying_only', False))}, "
+                            f"has_more={has_more}, next_offset={next_off}, menu_complete={comp}{ids_note} | {tc_summary}]"
+                        )
             if ctx_notes:
                 text = f"{text}\n" + "\n".join(ctx_notes)
             if text.strip():
@@ -197,6 +505,70 @@ def _default_gemini_client(api_key: str) -> Any:
     return genai.Client(api_key=api_key)
 
 
+def _load_preference_memory_sync(
+    principal: Principal,
+    *,
+    restaurant_id: str | None = None,
+    restaurant_query: str | None = None,
+) -> dict[str, Any]:
+    factory = get_session_factory()
+    with factory() as db:
+        result = preference_service.get_user_preference_memory(
+            db,
+            principal,
+            restaurant_id=restaurant_id,
+            restaurant_query=restaurant_query,
+        )
+        return result.to_dict()
+
+
+def _format_preference_memory_context(memory: dict[str, Any]) -> str:
+    """Compact user-scoped preference context appended to system instruction for usual-order turns."""
+    slim_dishes = [
+        {
+            "dish_id": d.get("dish_id"),
+            "dish_name": d.get("dish_name"),
+            "restaurant_id": d.get("restaurant_id"),
+            "restaurant_name": d.get("restaurant_name"),
+            "order_count": d.get("order_count"),
+            "delivered_count": d.get("delivered_count"),
+            "last_quantity": d.get("last_quantity"),
+            "historical_unit_price": d.get("historical_unit_price"),
+            "current_price": d.get("current_price"),
+            "price_changed": d.get("price_changed"),
+            "restaurant_is_open": d.get("restaurant_is_open"),
+            "dish_available": d.get("dish_available"),
+            "veg_type": d.get("veg_type"),
+            "jain_friendly": d.get("jain_friendly"),
+            "allergens": d.get("allergens"),
+            "estimated_eta_minutes": d.get("estimated_eta_minutes"),
+            "eligible_to_add": d.get("eligible_to_add"),
+            "blocked_reasons": d.get("blocked_reasons"),
+            "reason_summary": d.get("reason_summary"),
+        }
+        for d in (memory.get("recommended_dishes") or [])[:5]
+    ]
+    compact = {
+        "has_history": memory.get("has_history"),
+        "total_qualifying_orders": memory.get("total_qualifying_orders"),
+        "target_restaurant_id": memory.get("target_restaurant_id"),
+        "target_restaurant_name": memory.get("target_restaurant_name"),
+        "target_restaurant_is_open": memory.get("target_restaurant_is_open"),
+        "is_ambiguous": memory.get("is_ambiguous"),
+        "ambiguity_reason": memory.get("ambiguity_reason"),
+        "recommended_dishes": slim_dishes,
+        "repeated_combos": memory.get("repeated_combos") or [],
+        "safe_alternatives": memory.get("safe_alternatives") or [],
+        "requires_user_approval": True,
+        "summary": memory.get("summary"),
+    }
+    return (
+        "\n\n[AUTHENTICATED_PAST_ORDER_MEMORY — USER-SCOPED, READ-ONLY, ALREADY VALIDATED]\n"
+        f"{json.dumps(compact, ensure_ascii=False)}\n"
+        "[/AUTHENTICATED_PAST_ORDER_MEMORY]"
+    )
+
+
 def _persist_msg_sync(
     session_id: uuid.UUID,
     principal: Principal,
@@ -224,6 +596,21 @@ def _persist_msg_sync(
             auto_title_from_user=auto_title,
         )
         return msg.id
+
+
+def _extract_provider_http_status(exc: Exception) -> int | None:
+    """Safely extract an HTTP status code (100..599) without touching messages or headers."""
+    candidates: list[Any] = []
+    if isinstance(exc, genai_errors.APIError):
+        candidates.append(getattr(exc, "code", None))
+    candidates.append(getattr(exc, "status_code", None))
+    resp = getattr(exc, "response", None)
+    if resp is not None:
+        candidates.append(getattr(resp, "status_code", None))
+    for value in candidates:
+        if isinstance(value, int) and not isinstance(value, bool) and 100 <= value <= 599:
+            return value
+    return None
 
 
 def _is_transient_gemini_503(exc: Exception) -> bool:
@@ -546,6 +933,32 @@ async def stream_agent_turn(
         system_prompt = build_system_prompt(
             principal, high_value_threshold_inr=settings.high_value_threshold_inr
         )
+        menu_states = _extract_menu_continuation_states(history)
+        usual_query = preference_service.is_usual_order_query(payload.content)
+        preference_ui_payload: dict[str, Any] | None = None
+        if usual_query:
+            rest_hint = preference_service.extract_restaurant_hint(payload.content)
+            inferred_rid: str | None = None
+            rest_query: str | None = None
+            if rest_hint:
+                if rest_hint.upper().startswith("R") and rest_hint[1:].isdigit():
+                    inferred_rid = rest_hint.upper()
+                else:
+                    rest_query = rest_hint
+            elif len(menu_states) == 1:
+                inferred_rid = next(iter(menu_states.keys()))
+            try:
+                pref_data = await anyio.to_thread.run_sync(
+                    lambda: _load_preference_memory_sync(
+                        principal,
+                        restaurant_id=inferred_rid,
+                        restaurant_query=rest_query,
+                    )
+                )
+                system_prompt += _format_preference_memory_context(pref_data)
+                preference_ui_payload = {"type": "preference_memory", "data": pref_data}
+            except Exception:
+                logger.warning("agent_preference_memory_unavailable request_id=%s", request_id)
         contents = _build_gemini_history(history)
         client = (gemini_client_factory or _default_gemini_client)(api_key)
         thinking_level = settings.gemini_thinking_level.strip().upper()
@@ -564,7 +977,8 @@ async def stream_agent_turn(
         tool_trace: list[dict[str, Any]] = []
         seen_calls: set[str] = set()
         token_usage = {"input_tokens": 0, "output_tokens": 0, "total_tokens": 0}
-        ui_payload: dict[str, Any] | None = None
+        latest_menu_turn: dict[str, Any] | None = None
+        ui_payload: dict[str, Any] | None = preference_ui_payload
         final_text = ""
 
         try:
@@ -624,10 +1038,12 @@ async def stream_agent_turn(
                             )
                             await asyncio.sleep(1.0)
                             continue
+                        http_status = _extract_provider_http_status(exc)
                         logger.warning(
-                            "agent_gemini_call_failed request_id=%s error_type=%s",
+                            "agent_gemini_call_failed request_id=%s error_type=%s http_status=%s",
                             request_id,
                             type(exc).__name__,
+                            http_status if http_status is not None else "unknown",
                         )
                         raise UpstreamLlmError(
                             "The AI service encountered an error. Please try again."
@@ -700,6 +1116,41 @@ async def stream_agent_turn(
                         )
                         continue
 
+                    # CRITICAL POLICY GATE 3: Never auto-add a remembered dish on a "my usual" lookup turn.
+                    if usual_query and tool_name == "add_to_cart":
+                        blocked_add = {
+                            "code": "USER_APPROVAL_REQUIRED_FOR_USUAL",
+                            "message": (
+                                "Do not add remembered dishes automatically on a 'my usual' query. "
+                                "Present the validated recommendation(s) from AUTHENTICATED_PAST_ORDER_MEMORY "
+                                "and ask the user to explicitly approve adding to cart."
+                            ),
+                        }
+                        entry = {
+                            "call_id": call_id,
+                            "name": tool_name,
+                            "args": _sanitize_tool_args_for_trace(raw_args),
+                            "ok": False,
+                            "summary": "Blocked: explicit user approval required before adding usual dish.",
+                            "latency_ms": 0,
+                        }
+                        tool_trace.append(entry)
+                        yield format_sse("tool_call", {"call_id": call_id, "name": tool_name, "args": entry["args"]})
+                        yield format_sse("tool_result", entry)
+                        fn_response_parts.append(
+                            types.Part.from_function_response(name=tool_name, response=blocked_add)
+                        )
+                        continue
+
+                    # CRITICAL POLICY GATE 4: Never allow silent cross-restaurant replacement.
+                    # Plain "yes" or "add X from Y" does not authorize clearing an existing cart.
+                    if (
+                        tool_name == "add_to_cart"
+                        and raw_args.get("replace_cart") is True
+                        and not user_explicitly_confirmed_cart_switch(payload.content)
+                    ):
+                        raw_args["replace_cart"] = False
+
                     # CRITICAL POLICY GATE 2: Block address hijack not present in user-role messages.
                     if tool_name == "preview_order" and raw_args.get("delivery_address"):
                         cand_addr = str(raw_args["delivery_address"])
@@ -718,6 +1169,30 @@ async def stream_agent_turn(
                                     logger=logger,
                                 )
                             )
+
+                    # Deterministic Menu Continuation Guard:
+                    # Never mix filtered and unfiltered offsets when continuing a restaurant menu.
+                    prior_menu_state: dict[str, Any] | None = None
+                    prior_displayed_ids: list[str] = []
+                    duplicate_auto_corrected = False
+                    if tool_name == "get_menu":
+                        req_rid = str(raw_args.get("restaurant_id") or "").strip()
+                        prior_menu_state = menu_states.get(req_rid)
+                        if prior_menu_state is not None:
+                            prior_displayed_ids = list(prior_menu_state.get("displayed_dish_ids") or [])
+                            if (
+                                prior_menu_state.get("qualifying_only") is True
+                                and raw_args.get("qualifying_only") is False
+                            ):
+                                raw_args["qualifying_only"] = True
+                            if (
+                                prior_menu_state.get("has_more") is True
+                                and prior_menu_state.get("next_offset") is not None
+                                and int(raw_args.get("offset") or 0) == 0
+                                and raw_args.get("limit") is not None
+                            ):
+                                raw_args["offset"] = int(prior_menu_state["next_offset"])
+                                duplicate_auto_corrected = True
 
                     # Prevent redundant identical tool calls inside the same turn.
                     dedup_key = f"{tool_name}:{json.dumps(raw_args, sort_keys=True, default=str)}"
@@ -741,8 +1216,53 @@ async def stream_agent_turn(
                     outcome = await mcp_client.call_tool(tool_name, raw_args)
                     call_ms = int((time.monotonic() - t0) * 1000)
 
+                    # If a paginated continuation batch still overlaps previously shown dishes,
+                    # deterministically advance once to the authoritative `next_offset`.
+                    if tool_name == "get_menu" and outcome.ok and prior_menu_state is not None:
+                        returned_ids = [
+                            str(d.get("id"))
+                            for d in (outcome.data.get("dishes") or [])
+                            if isinstance(d, dict) and isinstance(d.get("id"), str)
+                        ]
+                        prior_set = set(prior_displayed_ids)
+                        has_overlap = any(did in prior_set for did in returned_ids)
+                        next_off = prior_menu_state.get("next_offset")
+                        if (
+                            has_overlap
+                            and prior_menu_state.get("has_more") is True
+                            and isinstance(next_off, int)
+                            and next_off != int(raw_args.get("offset") or 0)
+                        ):
+                            retry_args = dict(raw_args)
+                            retry_args["offset"] = next_off
+                            retry_args["qualifying_only"] = bool(
+                                prior_menu_state.get("qualifying_only", retry_args.get("qualifying_only", False))
+                            )
+                            retry_outcome = await mcp_client.call_tool("get_menu", retry_args)
+                            if retry_outcome.ok:
+                                outcome = retry_outcome
+                                raw_args = retry_args
+                                safe_args = _sanitize_tool_args_for_trace(raw_args)
+                                duplicate_auto_corrected = True
+
+                    menu_meta: dict[str, Any] | None = None
+                    if tool_name == "get_menu" and outcome.ok:
+                        menu_meta = _build_menu_meta(
+                            outcome.data,
+                            prior_displayed_ids=prior_displayed_ids,
+                            duplicate_auto_corrected=duplicate_auto_corrected,
+                        )
+                        rid_key = menu_meta["restaurant_id"]
+                        if rid_key:
+                            menu_states[rid_key] = menu_meta
+                        latest_menu_turn = {
+                            "data": outcome.data,
+                            "meta": menu_meta,
+                            "prior_displayed_ids": prior_displayed_ids,
+                        }
+
                     summary = _summarize_tool_result(tool_name, outcome.ok, outcome.data)
-                    trace_entry = {
+                    trace_entry: dict[str, Any] = {
                         "call_id": call_id,
                         "name": tool_name,
                         "args": safe_args,
@@ -750,6 +1270,29 @@ async def stream_agent_turn(
                         "summary": summary,
                         "latency_ms": call_ms,
                     }
+                    if menu_meta is not None:
+                        trace_entry["menu_meta"] = menu_meta
+                    if tool_name == "search_restaurants" and outcome.ok:
+                        raw_items = [
+                            i
+                            for i in (outcome.data.get("items") or [])
+                            if isinstance(i, dict) and i.get("is_open") is True
+                        ]
+                        trace_entry["search_meta"] = {
+                            "city_used": outcome.data.get("city_used"),
+                            "total": int(outcome.data.get("total") or 0),
+                            "restaurants": [
+                                {
+                                    "id": i.get("id"),
+                                    "name": i.get("name"),
+                                    "cuisine": i.get("cuisine"),
+                                    "min_price": i.get("min_price"),
+                                    "estimated_eta_minutes": i.get("estimated_eta_minutes"),
+                                    "is_open": True,
+                                }
+                                for i in raw_items[:3]
+                            ],
+                        }
                     tool_trace.append(trace_entry)
                     yield format_sse("tool_result", trace_entry)
 
@@ -766,6 +1309,38 @@ async def stream_agent_turn(
                         elif tool_name == "cancel_order":
                             ui_payload = {"type": "order_cancelled", "data": outcome.data}
                             yield format_sse("order_cancelled", outcome.data)
+                    elif (
+                        tool_name == "add_to_cart"
+                        and isinstance(outcome.data, dict)
+                        and outcome.data.get("code") == "CART_RESTAURANT_CONFLICT"
+                    ):
+                        conflict_details = dict(outcome.data.get("details") or {})
+                        conflict_payload = {
+                            "code": "CART_RESTAURANT_CONFLICT",
+                            "message": str(
+                                outcome.data.get(
+                                    "message",
+                                    "Your cart already contains items from another restaurant.",
+                                )
+                            ),
+                            "current_restaurant_id": conflict_details.get("current_restaurant_id"),
+                            "current_restaurant_name": conflict_details.get("current_restaurant_name")
+                            or conflict_details.get("current_restaurant_id")
+                            or "your current restaurant",
+                            "requested_restaurant_id": conflict_details.get("requested_restaurant_id"),
+                            "requested_restaurant_name": conflict_details.get("requested_restaurant_name")
+                            or conflict_details.get("requested_restaurant_id")
+                            or "the new restaurant",
+                            "dish_id": conflict_details.get("dish_id") or raw_args.get("dish_id"),
+                            "dish_name": conflict_details.get("dish_name"),
+                            "quantity": int(
+                                conflict_details.get("requested_quantity")
+                                or raw_args.get("quantity")
+                                or 1
+                            ),
+                        }
+                        ui_payload = {"type": "cart_conflict", "data": conflict_payload}
+                        yield format_sse("restaurant_switch_required", conflict_payload)
 
                     _framed_data, _hits = await anyio.to_thread.run_sync(
                         lambda: scan_and_frame_tool_payload(
@@ -779,6 +1354,12 @@ async def stream_agent_turn(
                     if outcome.ok:
                         # Send compact safety-preserving payload to Gemini (zero bulk untrusted text bloat).
                         compact_data = compact_tool_payload_for_llm(tool_name, outcome.data, ok=True)
+                        if tool_name == "get_menu" and menu_meta is not None and isinstance(compact_data, dict):
+                            compact_data["displayed_dish_ids_previously"] = prior_displayed_ids
+                            compact_data["new_dish_ids"] = menu_meta["new_dish_ids"]
+                            compact_data["total_unique_displayed"] = len(menu_meta["displayed_dish_ids"])
+                            compact_data["menu_complete"] = menu_meta["menu_complete"]
+                            compact_data["duplicate_auto_corrected"] = duplicate_auto_corrected
                         fn_response = {"ok": True, "data": compact_data}
                     else:
                         # Preserve structured error details (redacted, without request_id) so Gemini
@@ -798,6 +1379,22 @@ async def stream_agent_turn(
                     "I reached the tool step limit for this turn. Please check the cart/preview "
                     "panel or let me know how you would like to proceed."
                 )
+
+            # Reconcile any hallucinated, duplicated, disqualified, or out-of-order dish IDs
+            # against the authoritative MCP `get_menu` payload from this turn.
+            if latest_menu_turn is not None:
+                final_text, reconciled = reconcile_menu_reply_with_authoritative_data(
+                    final_text,
+                    latest_menu_data=latest_menu_turn["data"],
+                    latest_menu_meta=latest_menu_turn["meta"],
+                    prior_displayed_ids=latest_menu_turn["prior_displayed_ids"],
+                )
+                if reconciled:
+                    logger.warning(
+                        "agent_menu_reply_reconciled request_id=%s restaurant_id=%s",
+                        request_id,
+                        latest_menu_turn["meta"].get("restaurant_id"),
+                    )
 
             yield format_sse("assistant_message", {"text": final_text})
             latency_ms = int((time.monotonic() - start_ts) * 1000)

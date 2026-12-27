@@ -4,10 +4,12 @@ import AuthModal from "./components/AuthModal";
 import CartPanel from "./components/CartPanel";
 import ChatPanel from "./components/ChatPanel";
 import DemoPaymentModal from "./components/DemoPaymentModal";
+import DiscoveryView from "./components/DiscoveryView";
 import {
   BrandLogoIcon,
   CartIcon,
   ChatIcon,
+  CompassIcon,
   HistoryIcon,
   LogOutIcon,
   MapPinIcon,
@@ -19,6 +21,7 @@ import {
 import OrderHistoryDrawer from "./components/OrderHistoryDrawer";
 import OrderTracker from "./components/OrderTracker";
 import ProfileDrawer from "./components/ProfileDrawer";
+import SwitchRestaurantModal from "./components/SwitchRestaurantModal";
 import ToolActivityFeed from "./components/ToolActivityFeed";
 import type {
   CartResponse,
@@ -28,6 +31,7 @@ import type {
   OrderPreviewResponse,
   OrderTrackingData,
   ReconfirmData,
+  RestaurantSwitchConflict,
   ToolTraceItem,
   UiActionPayload,
   UserProfile,
@@ -164,6 +168,7 @@ export default function App() {
     preview: OrderPreviewResponse;
     highValueConfirmed: boolean;
   } | null>(null);
+  const [workspaceView, setWorkspaceView] = useState<"discover" | "chat">("discover");
   const [mobilePane, setMobilePane] = useState<"chat" | "side">("chat");
 
   const [sessions, setSessions] = useState<ChatSession[]>([]);
@@ -182,6 +187,10 @@ export default function App() {
   const [streamingStatus, setStreamingStatus] = useState<string>(DEFAULT_THINKING_MESSAGE);
   const [cartBusy, setCartBusy] = useState(false);
   const [errorBanner, setErrorBanner] = useState<string | null>(null);
+  const [switchConflict, setSwitchConflict] = useState<RestaurantSwitchConflict | null>(null);
+  const [switchBusy, setSwitchBusy] = useState(false);
+  const [switchError, setSwitchError] = useState<string | null>(null);
+  const [toastMessage, setToastMessage] = useState<string | null>(null);
   const lastCancelledConfirmIdRef = useRef<string | null>(null);
 
   const hydrateFromMessages = useCallback(
@@ -348,6 +357,7 @@ export default function App() {
     setPaymentContext(null);
     setErrorBanner(null);
     setStreamingStatus(DEFAULT_THINKING_MESSAGE);
+    setWorkspaceView("discover");
     setMobilePane("chat");
     lastCancelledConfirmIdRef.current = null;
     clearDismissedPreviewMsgIds();
@@ -452,6 +462,10 @@ export default function App() {
           }
         } else if (evt.event === "order_tracked") {
           setActiveOrder(evt.data as unknown as OrderTrackingData);
+        } else if (evt.event === "restaurant_switch_required") {
+          const cf = evt.data as unknown as RestaurantSwitchConflict;
+          setSwitchError(null);
+          setSwitchConflict(cf);
         } else if (evt.event === "order_cancelled") {
           const c = evt.data as unknown as {
             order_id: string;
@@ -642,6 +656,31 @@ export default function App() {
         </div>
 
         <div className="topbar-actions">
+          <div className="topbar-view-switch" role="tablist" aria-label="Main view">
+            <button
+              type="button"
+              role="tab"
+              aria-selected={workspaceView === "discover"}
+              className={`view-switch-btn ${workspaceView === "discover" ? "is-active" : ""}`}
+              onClick={() => setWorkspaceView("discover")}
+            >
+              <CompassIcon size={14} />
+              <span>Discover</span>
+            </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={workspaceView === "chat"}
+              className={`view-switch-btn ${workspaceView === "chat" ? "is-active" : ""}`}
+              onClick={() => {
+                setWorkspaceView("chat");
+                setMobilePane("chat");
+              }}
+            >
+              <SparkleIcon size={14} />
+              <span>Ask Genie</span>
+            </button>
+          </div>
           <button
             type="button"
             className={`nav-pill-btn ${showOrderHistory ? "is-active" : ""}`}
@@ -670,19 +709,33 @@ export default function App() {
       <nav className="mobile-nav" aria-label="Workspace view">
         <button
           type="button"
-          className={mobilePane === "chat" ? "active" : ""}
-          onClick={() => setMobilePane("chat")}
+          className={workspaceView === "discover" ? "active" : ""}
+          onClick={() => setWorkspaceView("discover")}
         >
-          <SparkleIcon size={14} />
-          Genie Chat
+          <CompassIcon size={14} />
+          Discover
         </button>
         <button
           type="button"
-          className={mobilePane === "side" ? "active" : ""}
-          onClick={() => setMobilePane("side")}
+          className={workspaceView === "chat" && mobilePane === "chat" ? "active" : ""}
+          onClick={() => {
+            setWorkspaceView("chat");
+            setMobilePane("chat");
+          }}
+        >
+          <SparkleIcon size={14} />
+          Genie
+        </button>
+        <button
+          type="button"
+          className={workspaceView === "chat" && mobilePane === "side" ? "active" : ""}
+          onClick={() => {
+            setWorkspaceView("chat");
+            setMobilePane("side");
+          }}
         >
           <CartIcon size={14} />
-          Cart &amp; Activity
+          Cart
           {cartItemCount > 0 && <span className="count-badge">{cartItemCount}</span>}
         </button>
         <button
@@ -695,6 +748,20 @@ export default function App() {
         </button>
       </nav>
 
+      {workspaceView === "discover" ? (
+        <main className="discovery-shell">
+          <DiscoveryView
+            profile={profile}
+            onOpenChat={(prompt) => {
+              setWorkspaceView("chat");
+              setMobilePane("chat");
+              if (prompt) {
+                void sendStreamRequest({ content: prompt });
+              }
+            }}
+          />
+        </main>
+      ) : (
       <main className="workspace">
         <aside className="history-sidebar" aria-label="Chat history">
           <button
@@ -754,6 +821,9 @@ export default function App() {
           sessions={sessions}
           activeSessionId={activeSessionId}
           messages={messages}
+          cart={cart}
+          activeOrder={activeOrder}
+          profile={profile}
           activePreview={activePreview}
           reconfirm={reconfirm}
           streaming={streaming}
@@ -820,6 +890,7 @@ export default function App() {
           <ToolActivityFeed items={toolTrace} />
         </aside>
       </main>
+      )}
 
       {paymentContext && (
         <DemoPaymentModal
@@ -876,6 +947,54 @@ export default function App() {
           }}
           onClose={() => setShowProfile(false)}
         />
+      )}
+
+      {switchConflict && (
+        <SwitchRestaurantModal
+          conflict={switchConflict}
+          busy={switchBusy}
+          error={switchError}
+          onKeepCart={() => {
+            setSwitchConflict(null);
+            setSwitchError(null);
+          }}
+          onConfirmSwitch={async () => {
+            if (switchBusy) return;
+            setSwitchBusy(true);
+            setSwitchError(null);
+            try {
+              const updated = await api.addCartItem(
+                switchConflict.dish_id,
+                switchConflict.quantity || 1,
+                true
+              );
+              setCart(updated);
+              setActivePreview(null);
+              setActivePreviewMsgId(null);
+              setReconfirm(null);
+              setActiveReconfirmMsgId(null);
+              const dishLabel = switchConflict.dish_name || switchConflict.dish_id;
+              const nextName = switchConflict.requested_restaurant_name;
+              setSwitchConflict(null);
+              setToastMessage(`Switched cart to ${nextName} and added ${dishLabel}.`);
+              window.setTimeout(() => setToastMessage(null), 4000);
+            } catch (err) {
+              setSwitchError(
+                err instanceof Error
+                  ? err.message
+                  : "Could not switch restaurants. Your current cart is unchanged."
+              );
+            } finally {
+              setSwitchBusy(false);
+            }
+          }}
+        />
+      )}
+
+      {toastMessage && (
+        <div className="app-toast" role="status" aria-live="polite">
+          {toastMessage}
+        </div>
       )}
     </div>
   );

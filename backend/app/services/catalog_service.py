@@ -6,7 +6,7 @@ from sqlalchemy import Integer, case, cast, func, not_, select
 from sqlalchemy.orm import Session
 
 from backend.app.config import get_settings
-from backend.app.core.errors import ResourceNotFoundError
+from backend.app.core.errors import ResourceNotFoundError, ValidationDomainError
 from backend.app.core.geo import (
     calculate_eta_minutes,
     calculate_travel_minutes,
@@ -22,7 +22,20 @@ from backend.app.schemas.catalog import (
     RestaurantSearchResponse,
     RestaurantSummary,
 )
-from backend.app.services.guardrail_service import UserSafetyFilter, resolve_user_safety_filter
+from backend.app.services.guardrail_service import (
+    UserSafetyFilter,
+    evaluate_dish_safety,
+    resolve_user_safety_filter,
+)
+
+
+def _dish_sort_key(dish_id: str) -> tuple[int, int, str]:
+    """Deterministic ascending natural sort key for canonical dish IDs (e.g. D2401 < D2425)."""
+    clean = (dish_id or "").strip()
+    digits = "".join(ch for ch in clean if ch.isdigit())
+    if digits:
+        return (0, int(digits), clean)
+    return (1, 0, clean)
 
 
 def _dish_stats_subquery():
@@ -265,12 +278,33 @@ def get_restaurant_menu(
     restaurant_id: str,
     *,
     travel_speed_kmh: float | None = None,
+    offset: int = 0,
+    limit: int | None = None,
+    qualifying_only: bool = False,
 ) -> RestaurantMenuResponse:
-    """Retrieve a restaurant's full menu ordered by dish ID (no name deduplication).
+    """Retrieve a restaurant's menu ordered deterministically by dish ID (no name deduplication).
 
-    Closed restaurants return HTTP 200 with `is_open=false`, `orderable=false`,
-    and a clear `status_note`. Unknown restaurant IDs raise 404 RESOURCE_NOT_FOUND.
+    Evaluates every dish against the authenticated user's diet and allergen rules via
+    `guardrail_service.evaluate_dish_safety` so callers receive accurate counts distinguishing
+    total items, qualifying items, filtered-out items, unavailable items (closed restaurant),
+    and pagination continuation (`has_more`, `next_offset`).
+
+    Default (`offset=0, limit=None, qualifying_only=False`) preserves full backward
+    compatibility by returning every dish on the menu. Closed restaurants return HTTP 200
+    with `is_open=false`, `orderable=false`, `unavailable_count=total_dishes`, and a clear
+    `status_note`. Unknown restaurant IDs raise 404 RESOURCE_NOT_FOUND.
     """
+    if isinstance(offset, bool) or not isinstance(offset, int) or offset < 0:
+        raise ValidationDomainError(
+            "offset must be a non-negative integer.",
+            details={"field": "offset"},
+        )
+    if limit is not None and (isinstance(limit, bool) or not isinstance(limit, int) or limit < 1):
+        raise ValidationDomainError(
+            "limit must be a positive integer when provided.",
+            details={"field": "limit"},
+        )
+
     settings = get_settings()
     speed_kmh = travel_speed_kmh if travel_speed_kmh is not None else settings.travel_speed_kmh
 
@@ -284,14 +318,15 @@ def get_restaurant_menu(
             details={"restaurant_id": rid},
         )
 
-    dishes = (
+    dishes = sorted(
         session.execute(
             select(Dish)
             .where(Dish.restaurant_id == restaurant.id)
             .order_by(Dish.id.asc())
         )
         .scalars()
-        .all()
+        .all(),
+        key=lambda d: _dish_sort_key(d.id),
     )
 
     distance_km, travel_minutes, _sample_eta, eta_reason = calculate_eta_minutes(
@@ -303,7 +338,15 @@ def get_restaurant_menu(
         travel_speed_kmh=speed_kmh,
     )
 
-    dish_items: list[DishSummary] = []
+    principal_allergens = (
+        list(principal.allergens)
+        if isinstance(principal.allergens, tuple)
+        else principal.allergens
+    )
+    is_open = bool(restaurant.is_open)
+
+    all_dish_items: list[DishSummary] = []
+    qualifying_count = 0
     for dish in dishes:
         _, _, dish_eta, dish_eta_reason = calculate_eta_minutes(
             preparation_minutes=dish.prep_minutes,
@@ -313,7 +356,15 @@ def get_restaurant_menu(
             dest_lng=restaurant.lng,
             travel_speed_kmh=speed_kmh,
         )
-        dish_items.append(
+        safety_result = evaluate_dish_safety(
+            principal.diet,
+            principal_allergens,
+            dish,
+        )
+        if safety_result.is_safe:
+            qualifying_count += 1
+
+        all_dish_items.append(
             DishSummary(
                 id=dish.id,
                 restaurant_id=dish.restaurant_id,
@@ -327,10 +378,57 @@ def get_restaurant_menu(
                 rating=float(dish.rating),
                 estimated_eta_minutes=dish_eta,
                 eta_unavailable_reason=dish_eta_reason,
+                available=is_open,
+                qualifies_for_profile=bool(safety_result.is_safe),
+                filter_reasons=list(safety_result.blocked_reasons),
             )
         )
 
-    status_note = None if restaurant.is_open else "This restaurant is currently closed and cannot accept orders."
+    total_dishes = len(all_dish_items)
+    filtered_out_count = total_dishes - qualifying_count
+    unavailable_count = 0 if is_open else total_dishes
+
+    pool = (
+        [item for item in all_dish_items if item.qualifies_for_profile is True]
+        if qualifying_only
+        else all_dish_items
+    )
+    pool_total = len(pool)
+
+    if offset >= pool_total:
+        page_items: list[DishSummary] = []
+    elif limit is None:
+        page_items = pool[offset:]
+    else:
+        page_items = pool[offset : offset + limit]
+
+    returned_count = len(page_items)
+    has_more = (offset + returned_count) < pool_total
+    next_offset = (offset + returned_count) if has_more else None
+
+    note_parts = [
+        f"{total_dishes} total menu item(s)",
+        f"{qualifying_count} match your {principal.diet}/allergen profile",
+    ]
+    if filtered_out_count > 0:
+        note_parts.append(f"{filtered_out_count} filtered out by your profile")
+    if unavailable_count > 0:
+        note_parts.append(f"{unavailable_count} currently unavailable because restaurant is closed")
+    if has_more and next_offset is not None:
+        remaining = pool_total - next_offset
+        scope_label = "qualifying" if qualifying_only else "menu"
+        note_parts.append(
+            f"showing {offset + 1}-{offset + returned_count} of {pool_total} {scope_label} item(s); "
+            f"{remaining} not yet displayed (next_offset={next_offset})"
+        )
+    elif pool_total > 0 and returned_count > 0:
+        scope_label = "qualifying" if qualifying_only else "menu"
+        note_parts.append(
+            f"showing {offset + 1}-{offset + returned_count} of {pool_total} {scope_label} item(s)"
+        )
+    available_filter_note = "; ".join(note_parts) + "."
+
+    status_note = None if is_open else "This restaurant is currently closed and cannot accept orders."
     return RestaurantMenuResponse(
         restaurant=MenuRestaurantInfo(
             id=restaurant.id,
@@ -340,15 +438,25 @@ def get_restaurant_menu(
             untrusted_description=restaurant.description,
             rating=float(restaurant.rating),
             open_hours=restaurant.open_hours,
-            is_open=bool(restaurant.is_open),
-            orderable=bool(restaurant.is_open),
+            is_open=is_open,
+            orderable=is_open,
             status_note=status_note,
             price_band=int(restaurant.price_band),
             distance_km=distance_km,
             estimated_travel_minutes=travel_minutes,
             eta_unavailable_reason=eta_reason,
         ),
-        dishes=dish_items,
-        total_dishes=len(dish_items),
+        dishes=page_items,
+        total_dishes=total_dishes,
+        qualifying_dish_count=qualifying_count,
+        filtered_out_count=filtered_out_count,
+        unavailable_count=unavailable_count,
+        returned_count=returned_count,
+        offset=offset,
+        limit=limit,
+        qualifying_only=bool(qualifying_only),
+        has_more=has_more,
+        next_offset=next_offset,
+        available_filter_note=available_filter_note,
         travel_speed_kmh=speed_kmh,
     )

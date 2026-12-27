@@ -9,6 +9,9 @@ import type {
   OrderHistoryFilter,
   OrderHistoryResponse,
   OrderPreviewResponse,
+  RestaurantMenuResponse,
+  RestaurantSearchResponse,
+  SmartSuggestionsResponse,
   UiActionPayload,
   UserProfile,
 } from "../types";
@@ -91,13 +94,6 @@ export const SUPPORTED_CITIES = [
 ] as const;
 
 export const api = {
-  evalToken(payload: { diet: Diet; allergens: string[]; city: string; budget?: number | null }) {
-    return apiFetch<{ token: string }>(
-      "/api/eval/token",
-      { method: "POST", body: JSON.stringify(payload) },
-      null
-    );
-  },
   register(payload: {
     email: string;
     password: string;
@@ -163,6 +159,16 @@ export const api = {
   },
   getCart() {
     return apiFetch<CartResponse>("/api/cart");
+  },
+  addCartItem(dishId: string, quantity = 1, replaceCart = false) {
+    return apiFetch<CartResponse>("/api/cart/items", {
+      method: "POST",
+      body: JSON.stringify({
+        dish_id: dishId,
+        quantity,
+        replace_cart: replaceCart,
+      }),
+    });
   },
   updateCartItem(dishId: string, quantity: number) {
     return apiFetch<CartResponse>(`/api/cart/items/${encodeURIComponent(dishId)}`, {
@@ -246,6 +252,40 @@ export const api = {
     return apiFetch<DemoPaymentRecord>(
       `/api/payments/demo/${encodeURIComponent(paymentId)}`
     );
+  },
+  searchRestaurants(params: {
+    city?: string;
+    cuisine?: string;
+    veg_only?: boolean;
+    max_price?: number;
+    min_rating?: number;
+    max_eta?: number;
+    page?: number;
+    page_size?: number;
+  } = {}) {
+    const qs = new URLSearchParams();
+    if (params.city) qs.set("city", params.city);
+    if (params.cuisine) qs.set("cuisine", params.cuisine);
+    if (typeof params.veg_only === "boolean") qs.set("veg_only", String(params.veg_only));
+    if (typeof params.max_price === "number") qs.set("max_price", String(params.max_price));
+    if (typeof params.min_rating === "number") qs.set("min_rating", String(params.min_rating));
+    if (typeof params.max_eta === "number") qs.set("max_eta", String(params.max_eta));
+    if (typeof params.page === "number") qs.set("page", String(params.page));
+    if (typeof params.page_size === "number") qs.set("page_size", String(params.page_size));
+    const query = qs.toString();
+    return apiFetch<RestaurantSearchResponse>(`/api/restaurants${query ? `?${query}` : ""}`);
+  },
+  getRestaurantMenu(restaurantId: string) {
+    return apiFetch<RestaurantMenuResponse>(
+      `/api/restaurants/${encodeURIComponent(restaurantId)}/menu`
+    );
+  },
+  getSmartSuggestions(params: { hour?: number; limit?: number } = {}) {
+    const qs = new URLSearchParams();
+    if (typeof params.hour === "number") qs.set("hour", String(params.hour));
+    if (typeof params.limit === "number") qs.set("limit", String(params.limit));
+    const query = qs.toString();
+    return apiFetch<SmartSuggestionsResponse>(`/api/suggestions${query ? `?${query}` : ""}`);
   },
 };
 

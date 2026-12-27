@@ -11,12 +11,13 @@ import {
   SparkleIcon,
   UtensilsIcon,
 } from "./Icons";
+import PasswordInput from "./PasswordInput";
 
 interface Props {
   onAuthenticated: (profile: UserProfile) => void;
 }
 
-type AuthView = "eval" | "login" | "register" | "forgot" | "reset";
+type AuthView = "login" | "register" | "forgot" | "reset";
 
 interface ForgotResult {
   message: string;
@@ -74,7 +75,7 @@ function formatExpiryTime(iso: string | null, fallbackMinutes: number): string {
 }
 
 export default function AuthModal({ onAuthenticated }: Props) {
-  const [tab, setTab] = useState<AuthView>(() => (readResetTokenFromUrl() ? "reset" : "eval"));
+  const [tab, setTab] = useState<AuthView>(() => (readResetTokenFromUrl() ? "reset" : "login"));
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
 
@@ -202,17 +203,7 @@ export default function AuthModal({ onAuthenticated }: Props) {
     setBusy(true);
     try {
       const parsedBudget = budget.trim() ? Number(budget) : null;
-      if (tab === "eval") {
-        const { token } = await api.evalToken({
-          diet,
-          allergens,
-          city,
-          budget: parsedBudget && parsedBudget > 0 ? Math.floor(parsedBudget) : null,
-        });
-        setStoredToken(token);
-        const profile = await api.getProfile();
-        onAuthenticated(profile);
-      } else if (tab === "login") {
+      if (tab === "login") {
         const { token, user } = await api.login(email, password);
         setStoredToken(token);
         onAuthenticated(user);
@@ -237,29 +228,25 @@ export default function AuthModal({ onAuthenticated }: Props) {
     }
   }
 
-  const isPrimaryTab = tab === "eval" || tab === "login" || tab === "register";
+  const isPrimaryTab = tab === "login" || tab === "register";
 
   const heading =
-    tab === "eval"
-      ? "Start a quick ordering session"
-      : tab === "login"
-        ? "Welcome back"
-        : tab === "register"
-          ? "Create your account"
-          : tab === "forgot"
-            ? "Reset your password"
-            : "Choose a new password";
+    tab === "login"
+      ? "Welcome back"
+      : tab === "register"
+        ? "Create your account"
+        : tab === "forgot"
+          ? "Reset your password"
+          : "Choose a new password";
 
   const subtitle =
-    tab === "eval"
-      ? "Creates an isolated profile with your city, diet, and allergen rules."
-      : tab === "login"
-        ? "Sign in to access your saved profile, live cart, and chat history."
-        : tab === "register"
-          ? "Set up your delivery preferences and safety guardrails."
-          : tab === "forgot"
-            ? "Enter your registered email to generate a single-use demo reset link."
-            : "Create a strong password (minimum 8 characters) to regain access.";
+    tab === "login"
+      ? "Sign in to access your saved profile, live cart, and chat history."
+      : tab === "register"
+        ? "Set up your delivery preferences and safety guardrails."
+        : tab === "forgot"
+          ? "Enter your registered email to generate a single-use demo reset link."
+          : "Create a strong password (minimum 8 characters) to regain access.";
 
   return (
     <div className="auth-backdrop">
@@ -315,15 +302,6 @@ export default function AuthModal({ onAuthenticated }: Props) {
 
           {isPrimaryTab ? (
             <div className="tabs" role="tablist" aria-label="Authentication mode">
-              <button
-                type="button"
-                role="tab"
-                aria-selected={tab === "eval"}
-                className={tab === "eval" ? "active" : ""}
-                onClick={() => switchTab("eval")}
-              >
-                Quick Profile
-              </button>
               <button
                 type="button"
                 role="tab"
@@ -472,8 +450,8 @@ export default function AuthModal({ onAuthenticated }: Props) {
 
                 <label>
                   New Password
-                  <input
-                    type="password"
+                  <PasswordInput
+                    key="reset-new-password"
                     required
                     minLength={8}
                     maxLength={128}
@@ -486,8 +464,8 @@ export default function AuthModal({ onAuthenticated }: Props) {
 
                 <label>
                   Confirm Password
-                  <input
-                    type="password"
+                  <PasswordInput
+                    key="reset-confirm-password"
                     required
                     minLength={8}
                     maxLength={128}
@@ -512,47 +490,43 @@ export default function AuthModal({ onAuthenticated }: Props) {
             )
           ) : (
             <form onSubmit={handleSubmit} className="stack">
-              {tab !== "eval" && (
-                <>
-                  <label>
-                    Email
-                    <input
-                      type="email"
-                      required
-                      autoComplete="email"
-                      value={email}
-                      onChange={(e) => setEmail(e.target.value)}
-                      placeholder="you@example.com"
-                    />
-                  </label>
-                  <label>
-                    <span className="auth-label-row">
-                      <span>Password</span>
-                      {tab === "login" && (
-                        <button
-                          type="button"
-                          className="auth-inline-link"
-                          onClick={() => {
-                            setForgotResult(null);
-                            switchTab("forgot");
-                          }}
-                        >
-                          Forgot Password?
-                        </button>
-                      )}
-                    </span>
-                    <input
-                      type="password"
-                      required
-                      minLength={8}
-                      autoComplete={tab === "login" ? "current-password" : "new-password"}
-                      value={password}
-                      onChange={(e) => setPassword(e.target.value)}
-                      placeholder="Minimum 8 characters"
-                    />
-                  </label>
-                </>
-              )}
+              <label>
+                Email
+                <input
+                  type="email"
+                  required
+                  autoComplete="email"
+                  value={email}
+                  onChange={(e) => setEmail(e.target.value)}
+                  placeholder="you@example.com"
+                />
+              </label>
+              <label>
+                <span className="auth-label-row">
+                  <span>Password</span>
+                  {tab === "login" && (
+                    <button
+                      type="button"
+                      className="auth-inline-link"
+                      onClick={() => {
+                        setForgotResult(null);
+                        switchTab("forgot");
+                      }}
+                    >
+                      Forgot Password?
+                    </button>
+                  )}
+                </span>
+                <PasswordInput
+                  key={`${tab}-password`}
+                  required
+                  minLength={8}
+                  autoComplete={tab === "login" ? "current-password" : "new-password"}
+                  value={password}
+                  onChange={(e) => setPassword(e.target.value)}
+                  placeholder="Minimum 8 characters"
+                />
+              </label>
 
               {tab === "register" && (
                 <>
@@ -632,11 +606,9 @@ export default function AuthModal({ onAuthenticated }: Props) {
               <button type="submit" className="btn-primary full" disabled={busy}>
                 {busy
                   ? "Connecting..."
-                  : tab === "eval"
-                    ? "Start Ordering Session"
-                    : tab === "login"
-                      ? "Sign In"
-                      : "Create Account"}
+                  : tab === "login"
+                    ? "Sign In"
+                    : "Create Account"}
               </button>
             </form>
           )}

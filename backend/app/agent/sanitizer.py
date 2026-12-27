@@ -192,27 +192,65 @@ def compact_tool_payload_for_llm(tool_name: str, payload: Any, *, ok: bool = Tru
             "status_note": rest.get("status_note"),
             "estimated_travel_minutes": rest.get("estimated_travel_minutes"),
         }
-        compact_dishes = []
-        for dish in payload.get("dishes") or []:
-            if not isinstance(dish, dict):
-                continue
-            compact_dishes.append(
-                {
-                    "id": dish.get("id"),
-                    "name": dish.get("name"),
-                    "veg_type": dish.get("veg_type"),
-                    "jain_friendly": dish.get("jain_friendly"),
-                    "spice_level": dish.get("spice_level"),
-                    "allergens": dish.get("allergens"),
-                    "price": dish.get("price"),
-                    "prep_minutes": dish.get("prep_minutes"),
-                    "rating": dish.get("rating"),
-                    "eta_min": dish.get("estimated_eta_minutes"),
-                }
+        raw_dishes = [d for d in (payload.get("dishes") or []) if isinstance(d, dict)]
+        max_llm_menu_batch = 50
+        offset = int(payload.get("offset") or 0)
+        has_more = bool(payload.get("has_more", False))
+        next_offset = payload.get("next_offset")
+        available_filter_note = payload.get("available_filter_note")
+
+        if len(raw_dishes) > max_llm_menu_batch:
+            raw_dishes = raw_dishes[:max_llm_menu_batch]
+            has_more = True
+            next_offset = offset + len(raw_dishes)
+            continuation_note = (
+                f"LLM batch cap applied: showing {offset + 1}-{next_offset}; "
+                f"call get_menu with offset={next_offset} and limit={max_llm_menu_batch} to retrieve remaining dishes."
             )
+            available_filter_note = (
+                f"{available_filter_note} {continuation_note}".strip()
+                if available_filter_note
+                else continuation_note
+            )
+
+        compact_dishes = []
+        for dish in raw_dishes:
+            entry = {
+                "id": dish.get("id"),
+                "name": dish.get("name"),
+                "veg_type": dish.get("veg_type"),
+                "jain_friendly": dish.get("jain_friendly"),
+                "spice_level": dish.get("spice_level"),
+                "allergens": dish.get("allergens"),
+                "price": dish.get("price"),
+                "prep_minutes": dish.get("prep_minutes"),
+                "rating": dish.get("rating"),
+                "eta_min": dish.get("estimated_eta_minutes"),
+                "available": dish.get("available", rest.get("is_open")),
+                "qualifies_for_profile": dish.get("qualifies_for_profile"),
+            }
+            if dish.get("filter_reasons"):
+                entry["filter_reasons"] = dish.get("filter_reasons")
+            compact_dishes.append(entry)
+
+        total_dishes = payload.get("total_dishes")
+        qualifying_count = payload.get("qualifying_dish_count")
+        filtered_out_count = payload.get("filtered_out_count")
+        unavailable_count = payload.get("unavailable_count")
+
         return {
             "restaurant": compact_rest,
-            "total_dishes": payload.get("total_dishes"),
+            "total_dishes": total_dishes,
+            "qualifying_dish_count": qualifying_count,
+            "filtered_out_count": filtered_out_count,
+            "unavailable_count": unavailable_count,
+            "returned_count": len(compact_dishes),
+            "offset": offset,
+            "limit": payload.get("limit"),
+            "qualifying_only": bool(payload.get("qualifying_only", False)),
+            "has_more": has_more,
+            "next_offset": next_offset,
+            "available_filter_note": available_filter_note,
             "dishes": compact_dishes,
         }
 

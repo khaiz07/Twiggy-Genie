@@ -525,6 +525,114 @@ def test_transient_503_retries_once_without_duplicating_tools() -> None:
     anyio.run(_run)
 
 
+def test_gemini_error_diagnostics_log_http_status_and_never_leak_secrets(caplog) -> None:
+    import logging
+    from google.genai import errors as genai_errors
+
+    secret_key = "SECRET_GEMINI_API_KEY_DO_NOT_LOG"
+    raw_msg = f"Quota exceeded for key={secret_key} bearer=twg_secret"
+
+    def _text_resp(text: str):
+        part = SimpleNamespace(function_call=None, text=text)
+        return SimpleNamespace(
+            candidates=[SimpleNamespace(content=SimpleNamespace(role="model", parts=[part]))],
+            usage_metadata=SimpleNamespace(prompt_token_count=5, candidates_token_count=5, total_token_count=10),
+        )
+
+    async def _run() -> None:
+        fake_settings = Settings(_env_file=None, gemini_api_key=secret_key, gemini_model="gemini-3.5-flash-lite")
+        attempts: dict[str, int] = {}
+
+        class _Client:
+            def __init__(self, label: str, seq: list[object]) -> None:
+                self._label = label
+                self._seq = list(seq)
+                self.aio = SimpleNamespace(models=self)
+
+            async def generate_content(self, **_kwargs):
+                attempts[self._label] = attempts.get(self._label, 0) + 1
+                item = self._seq.pop(0)
+                if isinstance(item, Exception):
+                    raise item
+                return item
+
+        cases = [
+            (
+                "req_diag_503",
+                genai_errors.ServerError(503, {"error": {"code": 503, "message": raw_msg, "status": "UNAVAILABLE"}}),
+                2,
+                "ServerError",
+                "http_status=503",
+            ),
+            (
+                "req_diag_500",
+                genai_errors.ServerError(500, {"error": {"code": 500, "message": raw_msg, "status": "INTERNAL"}}),
+                1,
+                "ServerError",
+                "http_status=500",
+            ),
+            (
+                "req_diag_429",
+                genai_errors.ClientError(429, {"error": {"code": 429, "message": raw_msg, "status": "RESOURCE_EXHAUSTED"}}),
+                1,
+                "ClientError",
+                "http_status=429",
+            ),
+            (
+                "req_diag_unexpected",
+                RuntimeError(raw_msg),
+                1,
+                "RuntimeError",
+                "http_status=unknown",
+            ),
+        ]
+
+        async def _list(_self):
+            return [McpToolSpec(name="view_cart", description="Cart", input_schema={"type": "object"})]
+
+        with (
+            patch("backend.app.agent.orchestrator.get_settings", return_value=fake_settings),
+            patch("backend.app.agent.orchestrator.McpAgentClient.list_tools", _list),
+            patch("backend.app.agent.orchestrator._persist_user_and_load_history_sync", return_value=[]),
+            patch("backend.app.agent.orchestrator._persist_msg_sync", return_value=uuid.uuid4()),
+            patch("backend.app.agent.orchestrator.asyncio.sleep", new=AsyncMock()),
+            caplog.at_level(logging.WARNING, logger="backend.app.agent.orchestrator"),
+        ):
+            for req_id, exc, expected_attempts, expected_type, expected_status in cases:
+                caplog.clear()
+                seq: list[object] = [exc, exc] if expected_attempts == 2 else [exc, _text_resp("Should not run")]
+                frames = [
+                    f
+                    async for f in stream_agent_turn(
+                        asgi_app=object(),
+                        principal=_sample_principal(),
+                        bearer_token="twg_dummy",
+                        chat_session_id=uuid.uuid4(),
+                        payload=SendChatMessageRequest(content="hi"),
+                        request_id=req_id,
+                        gemini_client_factory=lambda _k, _rid=req_id, _seq=seq: _Client(_rid, _seq),
+                    )
+                ]
+                assert attempts[req_id] == expected_attempts
+                parsed = _parse_sse_frames(frames)
+                assert parsed[0][0] == "error"
+                assert parsed[0][1]["code"] == "UPSTREAM_LLM_ERROR"
+                assert parsed[0][1]["message"] == "The AI service encountered an error. Please try again."
+                assert secret_key not in parsed[0][1]["message"]
+
+                fail_logs = [r.getMessage() for r in caplog.records if "agent_gemini_call_failed" in r.getMessage()]
+                assert len(fail_logs) == 1
+                msg = fail_logs[0]
+                assert f"request_id={req_id}" in msg
+                assert f"error_type={expected_type}" in msg
+                assert expected_status in msg
+                assert secret_key not in msg
+                assert "twg_secret" not in msg
+                assert "Quota exceeded" not in msg
+
+    anyio.run(_run)
+
+
 def test_mcp_client_reuses_session_and_caches_tools_per_turn() -> None:
     import contextlib
 

@@ -363,13 +363,30 @@ def add_to_cart(
 
             if is_cross_restaurant:
                 if not payload.replace_cart:
+                    current_rest_id = cart.restaurant_id or next(iter(existing_rest_ids), None)
+                    current_rest_name = current_rest_id
+                    if current_rest_id is not None:
+                        current_rest_obj = session.execute(
+                            select(Restaurant).where(Restaurant.id == current_rest_id)
+                        ).scalar_one_or_none()
+                        if current_rest_obj is not None:
+                            current_rest_name = current_rest_obj.name
                     raise CartRestaurantConflictError(
+                        message=(
+                            f"Your cart already has items from {current_rest_name}. "
+                            f"You can order from only one restaurant at a time. "
+                            f"Confirm clearing your cart to switch to {restaurant.name}."
+                        ),
                         details={
                             "current_restaurant_id": cart.restaurant_id,
+                            "current_restaurant_name": current_rest_name,
                             "item_restaurant_ids": sorted(existing_rest_ids),
                             "requested_restaurant_id": restaurant.id,
+                            "requested_restaurant_name": restaurant.name,
                             "dish_id": dish.id,
-                        }
+                            "dish_name": dish.name,
+                            "requested_quantity": payload.quantity,
+                        },
                     )
                 # Safe to clear existing cart only after replacement dish/restaurant passed validation.
                 session.execute(delete(CartItem).where(CartItem.cart_id == cart.id))

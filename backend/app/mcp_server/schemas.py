@@ -83,6 +83,9 @@ class GetMenuInput(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     restaurant_id: str = Field(min_length=1, max_length=32)
+    offset: int = Field(default=0, ge=0)
+    limit: int | None = Field(default=None, ge=1, le=200)
+    qualifying_only: bool = False
 
     @field_validator("restaurant_id", mode="before")
     @classmethod
@@ -93,6 +96,24 @@ class GetMenuInput(BaseModel):
         if not clean:
             raise ValueError("restaurant_id must not be blank.")
         return clean
+
+    @field_validator("offset", "limit", mode="before")
+    @classmethod
+    def _v_menu_int(cls, value: Any) -> Any:
+        if value is None:
+            return None
+        if isinstance(value, bool) or not isinstance(value, int):
+            raise ValueError("Value must be an integer.")
+        return value
+
+    @field_validator("qualifying_only", mode="before")
+    @classmethod
+    def _v_qualifying_only(cls, value: Any) -> bool:
+        if value is None:
+            return False
+        if not isinstance(value, bool):
+            raise ValueError("qualifying_only must be a boolean.")
+        return value
 
 
 # Reuse existing strict domain input schemas directly (zero duplication).

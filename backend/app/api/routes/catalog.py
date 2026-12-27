@@ -52,7 +52,17 @@ def list_restaurants(
 )
 def fetch_restaurant_menu(
     restaurant_id: str = Path(min_length=1, max_length=32),
+    offset: int = Query(default=0, ge=0),
+    limit: int | None = Query(default=None, ge=1, le=200),
+    qualifying_only: bool = Query(default=False),
     principal: Principal = Depends(get_current_principal),
     db: Session = Depends(get_db),
 ) -> RestaurantMenuResponse:
-    return get_restaurant_menu(db, principal, restaurant_id)
+    return get_restaurant_menu(
+        db,
+        principal,
+        restaurant_id,
+        offset=offset,
+        limit=limit,
+        qualifying_only=qualifying_only,
+    )

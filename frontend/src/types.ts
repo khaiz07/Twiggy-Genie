@@ -147,6 +147,45 @@ export interface OrderTrackingData {
   timeline: OrderStatusEventView[];
 }
 
+export interface MenuTraceMeta {
+  restaurant_id: string;
+  restaurant_name?: string;
+  is_open?: boolean;
+  orderable?: boolean;
+  dish_ids?: string[];
+  new_dish_ids?: string[];
+  displayed_dish_ids?: string[];
+  total_dishes?: number;
+  qualifying_dish_count?: number | null;
+  filtered_out_count?: number | null;
+  unavailable_count?: number | null;
+  offset?: number;
+  limit?: number | null;
+  qualifying_only?: boolean;
+  has_more?: boolean;
+  next_offset?: number | null;
+  menu_complete?: boolean;
+  has_jain_dish?: boolean;
+  has_mild_option?: boolean;
+  min_qualifying_price?: number | null;
+  max_qualifying_price?: number | null;
+}
+
+export interface SearchTraceRestaurant {
+  id: string;
+  name: string;
+  cuisine?: string;
+  min_price?: number | null;
+  estimated_eta_minutes?: number | null;
+  is_open?: boolean;
+}
+
+export interface SearchTraceMeta {
+  city_used?: string;
+  total?: number;
+  restaurants?: SearchTraceRestaurant[];
+}
+
 export interface ToolTraceItem {
   call_id: string;
   name: string;
@@ -155,6 +194,8 @@ export interface ToolTraceItem {
   summary?: string;
   latency_ms?: number;
   running?: boolean;
+  menu_meta?: MenuTraceMeta;
+  search_meta?: SearchTraceMeta;
 }
 
 export interface ChatSession {
@@ -286,4 +327,188 @@ export interface ConfirmDemoPaymentResponse {
   }) | null;
   already_processed: boolean;
   demo_mode: boolean;
+}
+
+export interface RestaurantSummary {
+  id: string;
+  name: string;
+  city: string;
+  cuisine: string;
+  untrusted_description: string;
+  rating: number;
+  open_hours: string;
+  is_open: boolean;
+  price_band: number;
+  min_price: number;
+  max_prep_minutes: number;
+  dish_count: number;
+  has_veg_dish: boolean;
+  min_qualifying_prep_minutes?: number | null;
+  qualifying_dish_count?: number | null;
+  distance_km: number | null;
+  estimated_travel_minutes: number | null;
+  estimated_eta_minutes: number | null;
+  eta_unavailable_reason?: string | null;
+}
+
+export interface RestaurantSearchResponse {
+  items: RestaurantSummary[];
+  city_used: string;
+  total: number;
+  page: number;
+  page_size: number;
+  total_pages: number;
+  travel_speed_kmh: number;
+  eta_basis: string;
+}
+
+export interface MenuRestaurantInfo {
+  id: string;
+  name: string;
+  city: string;
+  cuisine: string;
+  untrusted_description: string;
+  rating: number;
+  open_hours: string;
+  is_open: boolean;
+  orderable: boolean;
+  status_note?: string | null;
+  price_band: number;
+  distance_km: number | null;
+  estimated_travel_minutes: number | null;
+  eta_unavailable_reason?: string | null;
+}
+
+export interface DishSummary {
+  id: string;
+  restaurant_id: string;
+  name: string;
+  veg_type: string;
+  jain_friendly: boolean;
+  spice_level: number;
+  allergens: string[];
+  price: number;
+  prep_minutes: number;
+  rating: number;
+  estimated_eta_minutes: number | null;
+  eta_unavailable_reason?: string | null;
+}
+
+export interface RestaurantMenuResponse {
+  restaurant: MenuRestaurantInfo;
+  dishes: DishSummary[];
+  total_dishes: number;
+  travel_speed_kmh: number;
+  eta_basis: string;
+}
+
+export interface PreferenceDishView {
+  dish_id: string;
+  dish_name: string;
+  restaurant_id: string;
+  restaurant_name: string;
+  order_count: number;
+  delivered_count: number;
+  total_quantity: number;
+  last_quantity: number;
+  last_ordered_at: string;
+  historical_unit_price: number;
+  current_price: number | null;
+  price_changed: boolean;
+  price_delta: number | null;
+  restaurant_exists: boolean;
+  restaurant_is_open: boolean;
+  dish_available: boolean;
+  veg_type: string | null;
+  jain_friendly: boolean | null;
+  allergens: string[];
+  prep_minutes: number | null;
+  estimated_eta_minutes: number | null;
+  diet_ok: boolean;
+  allergens_ok: boolean;
+  conflicting_allergens: string[];
+  is_safe: boolean;
+  over_budget: boolean;
+  eligible_to_add: boolean;
+  blocked_reasons: string[];
+  reason_summary: string;
+}
+
+export interface SafeAlternativeView {
+  dish_id: string;
+  name: string;
+  price: number;
+  veg_type: string;
+  jain_friendly: boolean;
+  allergens: string[];
+  prep_minutes: number;
+  estimated_eta_minutes: number | null;
+}
+
+export interface PreferenceMemoryData {
+  has_history: boolean;
+  total_qualifying_orders: number;
+  target_restaurant_id: string | null;
+  target_restaurant_name: string | null;
+  target_restaurant_query: string | null;
+  target_restaurant_found: boolean;
+  target_restaurant_is_open: boolean | null;
+  recommended_dishes: PreferenceDishView[];
+  safe_alternatives: SafeAlternativeView[];
+  is_ambiguous: boolean;
+  ambiguity_reason: string | null;
+  requires_user_approval: boolean;
+  summary: string;
+}
+
+export interface WeatherContext {
+  available: boolean;
+  condition?: "rainy" | "hot" | "cool" | "pleasant" | null;
+  temperature_c?: number | null;
+  label?: string | null;
+  source: string;
+}
+
+export interface SmartSuggestionItem {
+  dish_id: string;
+  dish_name: string;
+  restaurant_id: string;
+  restaurant_name: string;
+  cuisine: string;
+  price: number;
+  veg_type: string;
+  jain_friendly: boolean;
+  spice_level: number;
+  allergens: string[];
+  prep_minutes: number;
+  rating: number;
+  estimated_eta_minutes: number | null;
+  match_reasons: string[];
+}
+
+export interface SmartSuggestionsResponse {
+  heading: string;
+  explanation: string;
+  time_slot: "morning" | "afternoon" | "evening" | "night";
+  local_hour: number;
+  city: string;
+  diet: string;
+  budget_applied: boolean;
+  budget_limit: number | null;
+  weather: WeatherContext;
+  items: SmartSuggestionItem[];
+  total_qualifying_candidates: number;
+  empty_reason?: string | null;
+}
+
+export interface RestaurantSwitchConflict {
+  code?: string;
+  message?: string;
+  current_restaurant_id?: string | null;
+  current_restaurant_name: string;
+  requested_restaurant_id?: string | null;
+  requested_restaurant_name: string;
+  dish_id: string;
+  dish_name?: string | null;
+  quantity: number;
 }

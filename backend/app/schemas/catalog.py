@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 
 class RestaurantSummary(BaseModel):
@@ -84,11 +84,24 @@ class DishSummary(BaseModel):
     rating: float
     estimated_eta_minutes: int | None
     eta_unavailable_reason: str | None = None
+    available: bool = True
+    qualifies_for_profile: bool | None = None
+    filter_reasons: list[str] = Field(default_factory=list)
 
 
 class RestaurantMenuResponse(BaseModel):
     restaurant: MenuRestaurantInfo
     dishes: list[DishSummary]
     total_dishes: int
+    qualifying_dish_count: int = 0
+    filtered_out_count: int = 0
+    unavailable_count: int = 0
+    returned_count: int = 0
+    offset: int = 0
+    limit: int | None = None
+    qualifying_only: bool = False
+    has_more: bool = False
+    next_offset: int | None = None
+    available_filter_note: str | None = None
     travel_speed_kmh: float
     eta_basis: str = "dish_prep_minutes + haversine_travel_minutes (ceil)"

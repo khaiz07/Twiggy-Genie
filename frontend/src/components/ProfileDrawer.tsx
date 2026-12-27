@@ -154,7 +154,7 @@ export default function ProfileDrawer({ profile, onUpdated, onClose }: Props) {
                       Authenticated
                     </span>
                   ) : (
-                    <span className="pill subtle readonly-badge">Quick Profile</span>
+                    <span className="pill subtle readonly-badge">Token Session</span>
                   )}
                 </div>
                 <div
@@ -164,7 +164,7 @@ export default function ProfileDrawer({ profile, onUpdated, onClose }: Props) {
                 >
                   <LockIcon size={13} />
                   <span className={profile.email ? "mono small" : "small muted"}>
-                    {profile.email || "No email linked to this Quick Profile session"}
+                    {profile.email || "No email linked to this session"}
                   </span>
                 </div>
                 <span className="xs muted">
