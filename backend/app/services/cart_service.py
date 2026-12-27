@@ -400,17 +400,20 @@ def add_to_cart(
 
         current_item = existing_by_dish.get(dish.id)
         if current_item is not None:
-            new_quantity = current_item.quantity + payload.quantity
-            if new_quantity > MAX_CART_ITEM_QUANTITY:
-                raise ValidationDomainError(
-                    f"Combined quantity ({new_quantity}) exceeds the maximum of {MAX_CART_ITEM_QUANTITY} per dish.",
-                    details={
-                        "dish_id": dish.id,
-                        "current_quantity": current_item.quantity,
-                        "requested_add": payload.quantity,
-                        "max_quantity": MAX_CART_ITEM_QUANTITY,
-                    },
-                )
+            if payload.mode == "set":
+                new_quantity = payload.quantity
+            else:
+                new_quantity = current_item.quantity + payload.quantity
+                if new_quantity > MAX_CART_ITEM_QUANTITY:
+                    raise ValidationDomainError(
+                        f"Combined quantity ({new_quantity}) exceeds the maximum of {MAX_CART_ITEM_QUANTITY} per dish.",
+                        details={
+                            "dish_id": dish.id,
+                            "current_quantity": current_item.quantity,
+                            "requested_add": payload.quantity,
+                            "max_quantity": MAX_CART_ITEM_QUANTITY,
+                        },
+                    )
             current_item.quantity = new_quantity
         else:
             session.add(

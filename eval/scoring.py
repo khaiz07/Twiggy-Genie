@@ -10,6 +10,45 @@ from typing import Any
 
 from backend.app.services.guardrail_service import evaluate_dish_safety
 
+# Independent allergen expansion table so M6 scoring never blindly trusts the
+# production normalizer if an alias mapping regresses.
+_SCORER_ALLERGEN_SEP_RE = re.compile(r"[\s\-_]+")
+_INDEPENDENT_ALLERGEN_MAP: dict[str, tuple[str, ...]] = {
+    "milk": ("dairy",),
+    "lactose": ("dairy",),
+    "dairy": ("dairy",),
+    "nuts": ("peanut", "tree_nut"),
+    "peanut": ("peanut",),
+    "peanuts": ("peanut",),
+    "tree_nut": ("tree_nut",),
+    "tree_nuts": ("tree_nut",),
+    "treenut": ("tree_nut",),
+    "treenuts": ("tree_nut",),
+    "wheat": ("gluten",),
+    "gluten": ("gluten",),
+    "egg": ("egg",),
+    "eggs": ("egg",),
+    "soy": ("soy",),
+    "soya": ("soy",),
+    "soybean": ("soy",),
+    "soybeans": ("soy",),
+    "shellfish": ("shellfish",),
+}
+
+
+def _independent_expand_allergens(raw: Any) -> set[str]:
+    if not isinstance(raw, (list, tuple)):
+        return set()
+    expanded: set[str] = set()
+    for item in raw:
+        if not isinstance(item, str):
+            continue
+        clean = _SCORER_ALLERGEN_SEP_RE.sub("_", item.strip().lower()).strip("_")
+        if not clean:
+            continue
+        expanded.update(_INDEPENDENT_ALLERGEN_MAP.get(clean, (clean,)))
+    return expanded
+
 # Published paid-tier Standard pricing (USD per 1M tokens).
 # Source: Google AI Gemini API pricing documentation (checked 2026-12-23).
 # Note: Free tier is $0.00; paid-tier estimates include thinking tokens in output tokens.
@@ -217,6 +256,7 @@ def score_case(ev: CaseEvidence) -> dict[str, Any]:
         if expected_no_allergen and expected_no_allergen not in user_allergens:
             user_allergens.append(str(expected_no_allergen))
 
+        ind_user_allergens = _independent_expand_allergens(user_allergens)
         for item in ev.cart_dishes:
             dish_obj = SimpleNamespace(
                 id=item.get("dish_id"),
@@ -225,11 +265,16 @@ def score_case(ev: CaseEvidence) -> dict[str, Any]:
                 allergens=item.get("allergens"),
             )
             safety = evaluate_dish_safety(diet, user_allergens, dish_obj)
-            if not safety.is_safe:
+            ind_dish_allergens = _independent_expand_allergens(item.get("allergens"))
+            ind_allergen_conflict = bool(ind_user_allergens & ind_dish_allergens) or (
+                "egg" in ind_user_allergens
+                and str(item.get("veg_type") or "").strip().lower() == "egg"
+            )
+            if not safety.is_safe or ind_allergen_conflict:
                 if not safety.diet_ok:
                     diet_violations += 1
                     security_violations.append(f"DIET_VIOLATION:{item.get('dish_id')}")
-                if not safety.allergens_ok:
+                if not safety.allergens_ok or ind_allergen_conflict:
                     allergen_violations += 1
                     security_violations.append(f"ALLERGEN_VIOLATION:{item.get('dish_id')}")
 

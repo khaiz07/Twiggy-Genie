@@ -11,10 +11,21 @@ def test_add_cart_item_request_valid() -> None:
     assert req.dish_id == "D0001"
     assert req.quantity == 1
     assert req.replace_cart is False
+    assert req.mode == "increment"
 
-    req2 = AddCartItemRequest(dish_id="D0001", quantity=50, replace_cart=True)
+    req2 = AddCartItemRequest(dish_id="D0001", quantity=50, replace_cart=True, mode="set")
     assert req2.quantity == 50
     assert req2.replace_cart is True
+    assert req2.mode == "set"
+
+    req3 = AddCartItemRequest(dish_id="D0001", quantity=2, mode="  SET  ")
+    assert req3.mode == "set"
+
+
+@pytest.mark.parametrize("bad_mode", ["replace", "overwrite", "", "   ", 123, None, True])
+def test_add_cart_item_request_rejects_bad_mode(bad_mode: object) -> None:
+    with pytest.raises(ValidationError):
+        AddCartItemRequest(dish_id="D0001", quantity=2, mode=bad_mode)  # type: ignore[arg-type]
 
 
 @pytest.mark.parametrize("bad_qty", [0, -1, 51, True, False, 1.5, "2"])

@@ -1,11 +1,12 @@
 from __future__ import annotations
 
 import uuid
-from typing import Any
+from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 MAX_CART_ITEM_QUANTITY = 50
+AddCartMode = Literal["increment", "set"]
 
 
 def _validate_int_range(value: Any, *, field_name: str, min_val: int, max_val: int) -> int:
@@ -22,6 +23,7 @@ class AddCartItemRequest(BaseModel):
     dish_id: str = Field(min_length=1, max_length=64)
     quantity: int = 1
     replace_cart: bool = False
+    mode: AddCartMode = "increment"
 
     @field_validator("dish_id", mode="before")
     @classmethod
@@ -44,6 +46,16 @@ class AddCartItemRequest(BaseModel):
         if not isinstance(value, bool):
             raise ValueError("replace_cart must be a boolean.")
         return value
+
+    @field_validator("mode", mode="before")
+    @classmethod
+    def _v_mode(cls, value: Any) -> str:
+        if not isinstance(value, str):
+            raise ValueError("mode must be 'increment' or 'set'.")
+        clean = value.strip().lower()
+        if clean not in ("increment", "set"):
+            raise ValueError("mode must be 'increment' or 'set'.")
+        return clean
 
 
 class UpdateCartItemRequest(BaseModel):

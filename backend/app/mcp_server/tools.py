@@ -5,7 +5,7 @@ from __future__ import annotations
 import json
 import logging
 from collections.abc import Callable
-from typing import Any, TypeVar
+from typing import Any, Literal, TypeVar
 
 import anyio
 from mcp.server.fastmcp import FastMCP
@@ -233,23 +233,38 @@ def register_tools(mcp: FastMCP) -> None:
     @mcp.tool(
         name="add_to_cart",
         description=(
-            "Add a dish to the authenticated user's cart. Enforces restaurant availability "
-            "(`is_open`), dietary restrictions, Jain flag, allergens, and single-restaurant cart rules."
+            "Add a dish to or update its quantity in the authenticated user's cart. Use "
+            "mode='increment' (default) to add to the existing quantity (e.g., 'add one more') "
+            "or mode='set' to set the exact absolute quantity (e.g., 'make it two', 'change "
+            "quantity to 2'). Enforces restaurant availability (`is_open`), dietary restrictions, "
+            "Jain flag, allergens, and single-restaurant cart rules."
         ),
         structured_output=True,
     )
     async def add_to_cart(
         dish_id: str = Field(description="Canonical dish ID (e.g., D0001)."),
-        quantity: int = Field(default=1, description="Quantity to add (1 to 50)."),
+        quantity: int = Field(default=1, description="Quantity to add or set (1 to 50)."),
         replace_cart: bool = Field(
             default=False,
             description="Set true to replace cart items when switching restaurants.",
+        ),
+        mode: Literal["increment", "set"] = Field(
+            default="increment",
+            description=(
+                "Quantity update mode: 'increment' (default) adds to the current cart quantity; "
+                "'set' replaces the item's quantity with the exact value given."
+            ),
         ),
     ) -> CartResponse:
         request_id = get_mcp_request_id()
         validated: AddToCartInput = _validate_model(
             AddToCartInput,
-            {"dish_id": dish_id, "quantity": quantity, "replace_cart": replace_cart},
+            {
+                "dish_id": dish_id,
+                "quantity": quantity,
+                "replace_cart": replace_cart,
+                "mode": mode,
+            },
             request_id,
         )
         return await _run_service_in_thread(

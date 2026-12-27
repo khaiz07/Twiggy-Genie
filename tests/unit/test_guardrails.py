@@ -206,6 +206,13 @@ def test_allergen_normalization_and_multiple_conflicts() -> None:
         (["eggs"], ["egg"], ("egg",)),
         (["soybeans"], ["soy"], ("soy",)),
         (["soybean"], ["soy"], ("soy",)),
+        (["soya"], ["soy"], ("soy",)),
+        (["milk"], ["dairy"], ("dairy",)),
+        (["lactose"], ["dairy"], ("dairy",)),
+        (["nuts"], ["peanut"], ("peanut",)),
+        (["nuts"], ["tree_nut"], ("tree_nut",)),
+        (["nuts"], ["peanut", "tree_nut"], ("peanut", "tree_nut")),
+        (["wheat"], ["gluten"], ("gluten",)),
         (["sesame"], ["sesame"], ("sesame",)),
     ],
 )

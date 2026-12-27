@@ -24,18 +24,22 @@ _CITY_LOOKUP: dict[str, str] = {city.lower(): city for city in SUPPORTED_CITIES}
 ALLOWED_DIETS: tuple[str, ...] = ("veg", "jain", "eggetarian", "nonveg")
 ALLOWED_DIET_SET: frozenset[str] = frozenset(ALLOWED_DIETS)
 
-# Explicit spelling/plural aliases mapped onto canonical dataset allergen names.
+# Explicit synonym/plural aliases mapped onto one or more canonical dataset allergen names.
 # Unknown allergen strings are preserved verbatim after normalization so they are
 # never silently dropped or treated as safe.
-_ALLERGEN_ALIASES: dict[str, str] = {
-    "eggs": "egg",
-    "peanuts": "peanut",
-    "soybean": "soy",
-    "soybeans": "soy",
-    "soya": "soy",
-    "tree_nuts": "tree_nut",
-    "treenut": "tree_nut",
-    "treenuts": "tree_nut",
+_ALLERGEN_ALIASES: dict[str, tuple[str, ...]] = {
+    "milk": ("dairy",),
+    "lactose": ("dairy",),
+    "nuts": ("peanut", "tree_nut"),
+    "wheat": ("gluten",),
+    "eggs": ("egg",),
+    "peanuts": ("peanut",),
+    "soybean": ("soy",),
+    "soybeans": ("soy",),
+    "soya": ("soy",),
+    "tree_nuts": ("tree_nut",),
+    "treenut": ("tree_nut",),
+    "treenuts": ("tree_nut",),
 }
 _ALLERGEN_SEP_RE = re.compile(r"[\s\-_]+")
 
@@ -97,10 +101,11 @@ def normalize_allergens(allergens: list[str] | None) -> list[str]:
             raise ValidationDomainError(
                 "Allergen entry exceeds maximum length.", details={"field": "allergens"}
             )
-        canonical = _ALLERGEN_ALIASES.get(clean, clean)
-        if canonical not in seen:
-            seen.add(canonical)
-            normalized.append(canonical)
+        mapped = _ALLERGEN_ALIASES.get(clean, (clean,))
+        for canonical in mapped:
+            if canonical not in seen:
+                seen.add(canonical)
+                normalized.append(canonical)
     return normalized
 
 
