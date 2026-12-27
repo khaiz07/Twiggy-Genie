@@ -287,6 +287,36 @@ export const api = {
     const query = qs.toString();
     return apiFetch<SmartSuggestionsResponse>(`/api/suggestions${query ? `?${query}` : ""}`);
   },
+  async transcribeAudio(
+    blob: Blob,
+    mimeType: string
+  ): Promise<{ text: string; mime_type: string; max_duration_seconds: number }> {
+    const headers: Record<string, string> = {
+      "Content-Type": mimeType || blob.type || "audio/webm",
+    };
+    const authToken = getStoredToken();
+    if (authToken) {
+      headers["Authorization"] = `Bearer ${authToken}`;
+    }
+    const resp = await fetch("/api/chat/transcribe", {
+      method: "POST",
+      headers,
+      body: blob,
+    });
+    if (!resp.ok) {
+      let code = `HTTP_${resp.status}`;
+      let message = `Voice transcription failed (${resp.status}).`;
+      try {
+        const body = await resp.json();
+        if (body?.error?.code) code = body.error.code;
+        if (body?.error?.message) message = body.error.message;
+      } catch {
+        // keep fallback message
+      }
+      throw new ApiError(resp.status, code, message);
+    }
+    return resp.json();
+  },
 };
 
 export interface SseEvent {

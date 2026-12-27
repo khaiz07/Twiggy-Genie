@@ -9,7 +9,7 @@ from sqlalchemy.orm import Session
 
 from backend.app.agent.orchestrator import stream_agent_turn
 from backend.app.api.deps import get_current_principal, get_request_id
-from backend.app.core.errors import AuthRequiredError, ValidationDomainError
+from backend.app.core.errors import AppError, AuthRequiredError, ValidationDomainError
 from backend.app.core.principal import Principal
 from backend.app.core.security import parse_bearer_header
 from backend.app.db import get_db
@@ -19,8 +19,14 @@ from backend.app.schemas.chat import (
     ChatSessionResponse,
     CreateChatSessionRequest,
     SendChatMessageRequest,
+    TranscriptionResponse,
 )
 from backend.app.services import chat_service
+from backend.app.services.transcription_service import (
+    MAX_AUDIO_BYTES,
+    MAX_RECORDING_SECONDS,
+    transcribe_audio,
+)
 
 router = APIRouter(prefix="/api/chat", tags=["Chat & Agent"])
 
@@ -132,4 +138,60 @@ async def send_message_endpoint(
             "Connection": "keep-alive",
             "X-Accel-Buffering": "no",
         },
+    )
+
+
+@router.post(
+    "/transcribe",
+    response_model=TranscriptionResponse,
+    status_code=status.HTTP_200_OK,
+    summary="Transcribe recorded browser audio into editable text via Gemini (authenticated, stateless)",
+)
+async def transcribe_audio_endpoint(
+    request: Request,
+    principal: Principal = Depends(get_current_principal),
+    db: Session = Depends(get_db),
+) -> TranscriptionResponse:
+    # Release DB connection immediately before reading upload / calling Gemini.
+    await anyio.to_thread.run_sync(db.close)
+
+    raw_len = request.headers.get("content-length")
+    if raw_len:
+        try:
+            if int(raw_len) > MAX_AUDIO_BYTES:
+                raise AppError(
+                    code="PAYLOAD_TOO_LARGE",
+                    message="Audio recording exceeds the 3 MB limit. Please keep recordings under 30 seconds.",
+                    status_code=413,
+                    details={"max_bytes": MAX_AUDIO_BYTES},
+                )
+        except ValueError:
+            pass
+
+    chunks: list[bytes] = []
+    total = 0
+    async for chunk in request.stream():
+        if not chunk:
+            continue
+        total += len(chunk)
+        if total > MAX_AUDIO_BYTES:
+            raise AppError(
+                code="PAYLOAD_TOO_LARGE",
+                message="Audio recording exceeds the 3 MB limit. Please keep recordings under 30 seconds.",
+                status_code=413,
+                details={"max_bytes": MAX_AUDIO_BYTES},
+            )
+        chunks.append(chunk)
+
+    audio_bytes = b"".join(chunks)
+    text, canonical_mime = await transcribe_audio(
+        user_id=principal.user_id,
+        audio_bytes=audio_bytes,
+        raw_content_type=request.headers.get("content-type"),
+        request_id=get_request_id(request),
+    )
+    return TranscriptionResponse(
+        text=text,
+        mime_type=canonical_mime,
+        max_duration_seconds=MAX_RECORDING_SECONDS,
     )

@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useRef, useState, type FormEvent } from "react";
+import { api, ApiError } from "../api/client";
 import type {
   CartResponse,
   ChatMessage,
@@ -11,12 +12,15 @@ import type {
 } from "../types";
 import { buildSuggestedReplies } from "../utils/suggestedReplies";
 import {
-  describeSpeechError,
-  getSpeechRecognitionCtor,
-  isSpeechRecognitionSupported,
+  createMicRecorderController,
+  formatRecordingTime,
+  isMediaRecorderSupported,
   isSpeechSynthesisSupported,
+  MAX_AUDIO_BYTES,
+  MAX_RECORDING_SECONDS,
+  MIN_AUDIO_BYTES,
   stripMarkdownForSpeech,
-  type SpeechRecognitionLike,
+  type MicRecorderController,
 } from "../utils/voice";
 import {
   AlertTriangleIcon,
@@ -113,14 +117,16 @@ export default function ChatPanel({
   className,
 }: Props) {
   const [input, setInput] = useState("");
-  const [listening, setListening] = useState(false);
+  const [recording, setRecording] = useState(false);
+  const [transcribing, setTranscribing] = useState(false);
+  const [recordSeconds, setRecordSeconds] = useState(0);
   const [voiceError, setVoiceError] = useState<string | null>(null);
   const [speakingMsgId, setSpeakingMsgId] = useState<string | null>(null);
-  const recognitionRef = useRef<SpeechRecognitionLike | null>(null);
-  const baseInputRef = useRef("");
+  const controllerRef = useRef<MicRecorderController | null>(null);
+  const mountedRef = useRef(true);
   const endRef = useRef<HTMLDivElement | null>(null);
   const activeSession = sessions.find((s) => s.id === activeSessionId);
-  const sttSupported = useMemo(() => isSpeechRecognitionSupported(), []);
+  const recorderSupported = useMemo(() => isMediaRecorderSupported(), []);
   const ttsSupported = useMemo(() => isSpeechSynthesisSupported(), []);
 
   const lastAssistantId = useMemo(() => {
@@ -149,100 +155,82 @@ export default function ChatPanel({
   }, [messages.length, activePreview, reconfirm, streaming]);
 
   useEffect(() => {
-    if (streaming && recognitionRef.current) {
-      try {
-        recognitionRef.current.stop();
-      } catch {
-        // ignore stop errors when already inactive
-      }
-    }
-  }, [streaming]);
+    mountedRef.current = true;
+    const controller = createMicRecorderController({
+      onRecordingChange: (next) => {
+        if (mountedRef.current) setRecording(next);
+      },
+      onSecondsChange: (secs) => {
+        if (mountedRef.current) setRecordSeconds(secs);
+      },
+      onError: (msg) => {
+        if (mountedRef.current) setVoiceError(msg);
+      },
+      onRecorded: (recordedChunks, rawMime) => {
+        if (!mountedRef.current) return;
+        const blob = new Blob(recordedChunks, { type: rawMime });
+        void uploadAndTranscribe(blob, rawMime);
+      },
+    });
+    controllerRef.current = controller;
 
-  useEffect(() => {
     return () => {
-      if (recognitionRef.current) {
-        try {
-          recognitionRef.current.abort();
-        } catch {
-          // ignore cleanup errors
-        }
-        recognitionRef.current = null;
-      }
+      mountedRef.current = false;
+      controller.dispose();
+      controllerRef.current = null;
       if (isSpeechSynthesisSupported()) {
         window.speechSynthesis.cancel();
       }
     };
   }, []);
 
-  function stopListening() {
-    if (recognitionRef.current) {
-      try {
-        recognitionRef.current.stop();
-      } catch {
-        // ignore stop errors
-      }
+  useEffect(() => {
+    if (streaming && controllerRef.current) {
+      controllerRef.current.stop({ cancel: true });
     }
-    setListening(false);
+  }, [streaming]);
+
+  async function uploadAndTranscribe(blob: Blob, mimeType: string) {
+    if (!mountedRef.current) return;
+    if (blob.size < MIN_AUDIO_BYTES) {
+      setVoiceError("Recording was too short. Speak a little longer or type your message.");
+      return;
+    }
+    if (blob.size > MAX_AUDIO_BYTES) {
+      setVoiceError("Recording exceeded the 3 MB limit. Please keep voice clips under 30 seconds.");
+      return;
+    }
+
+    setTranscribing(true);
+    setVoiceError(null);
+    try {
+      const result = await api.transcribeAudio(blob, mimeType);
+      if (!mountedRef.current) return;
+      const transcript = result.text.trim();
+      if (!transcript) {
+        setVoiceError("No clear speech was detected. Try speaking again or type your message.");
+        return;
+      }
+      // Append into editable input — NEVER auto-submit.
+      setInput((prev) => {
+        const base = prev.trim();
+        return base ? `${base} ${transcript}` : transcript;
+      });
+    } catch (err) {
+      if (!mountedRef.current) return;
+      if (err instanceof ApiError) {
+        setVoiceError(err.message);
+      } else {
+        setVoiceError("Could not reach the transcription service. Please try again or type your message.");
+      }
+    } finally {
+      if (mountedRef.current) setTranscribing(false);
+    }
   }
 
-  function handleToggleMic() {
-    if (streaming) return;
-    setVoiceError(null);
-    if (listening) {
-      stopListening();
-      return;
-    }
-    const Ctor = getSpeechRecognitionCtor();
-    if (!Ctor) {
-      setVoiceError("Voice input is not supported in this browser. Please type your message.");
-      return;
-    }
-    try {
-      const recognition = new Ctor();
-      recognition.lang = "en-IN";
-      recognition.interimResults = true;
-      recognition.continuous = false;
-      recognition.maxAlternatives = 1;
-      baseInputRef.current = input.trim();
-
-      recognition.onresult = (event) => {
-        let finalText = "";
-        let interimText = "";
-        for (let i = 0; i < event.results.length; i++) {
-          const result = event.results[i];
-          const chunk = result[0]?.transcript ?? "";
-          if (result.isFinal) {
-            finalText += chunk;
-          } else {
-            interimText += chunk;
-          }
-        }
-        const spoken = `${finalText} ${interimText}`.replace(/\s+/g, " ").trim();
-        const combined = baseInputRef.current
-          ? `${baseInputRef.current} ${spoken}`.trim()
-          : spoken;
-        setInput(combined);
-      };
-
-      recognition.onerror = (event) => {
-        const msg = describeSpeechError(event.error);
-        if (msg) setVoiceError(msg);
-        setListening(false);
-      };
-
-      recognition.onend = () => {
-        recognitionRef.current = null;
-        setListening(false);
-      };
-
-      recognitionRef.current = recognition;
-      setListening(true);
-      recognition.start();
-    } catch {
-      recognitionRef.current = null;
-      setListening(false);
-      setVoiceError("Could not start microphone input. You can keep typing normally.");
-    }
+  async function handleToggleMic() {
+    if (streaming || transcribing || !controllerRef.current) return;
+    await controllerRef.current.toggle();
   }
 
   function handleToggleSpeak(msgId: string, content: string) {
@@ -276,9 +264,9 @@ export default function ChatPanel({
   function handleSubmit(e: FormEvent) {
     e.preventDefault();
     const clean = input.trim();
-    if (!clean || streaming) return;
-    if (listening) {
-      stopListening();
+    if (!clean || streaming || transcribing) return;
+    if (controllerRef.current) {
+      controllerRef.current.stop({ cancel: true });
     }
     setVoiceError(null);
     setInput("");
@@ -461,36 +449,52 @@ export default function ChatPanel({
           />
           <button
             type="button"
-            className={`voice-mic-btn ${listening ? "is-listening" : ""}`}
-            onClick={handleToggleMic}
-            disabled={streaming || !sttSupported}
+            className={`voice-mic-btn ${recording ? "is-listening" : ""} ${transcribing ? "is-transcribing" : ""}`}
+            onClick={() => void handleToggleMic()}
+            disabled={streaming || transcribing || !recorderSupported}
             aria-label={
-              !sttSupported
-                ? "Voice input not supported in this browser"
-                : listening
-                  ? "Stop voice recording"
-                  : "Start voice input"
+              !recorderSupported
+                ? "Audio recording not supported in this browser"
+                : transcribing
+                  ? "Transcribing voice message"
+                  : recording
+                    ? "Stop voice recording"
+                    : "Start voice input"
             }
-            aria-pressed={listening}
+            aria-pressed={recording}
             title={
-              !sttSupported
-                ? "Voice input is not supported in this browser"
-                : listening
-                  ? "Stop recording"
-                  : "Speak your message (review before sending)"
+              !recorderSupported
+                ? "Audio recording is not supported in this browser — please type your message"
+                : transcribing
+                  ? "Transcribing your recording..."
+                  : recording
+                    ? "Stop recording & transcribe"
+                    : "Speak your message (up to 30s, review before sending)"
             }
           >
-            {listening ? <SquareIcon size={12} /> : <MicIcon size={15} />}
+            {recording ? <SquareIcon size={12} /> : <MicIcon size={15} />}
           </button>
-          <button type="submit" className="btn-primary" disabled={streaming || !input.trim()}>
+          <button type="submit" className="btn-primary" disabled={streaming || transcribing || !input.trim()}>
             <SendIcon size={14} />
             Send
           </button>
         </div>
-        {listening && (
+        {recording && (
           <div className="voice-status" role="status" aria-live="polite">
             <span className="voice-listening-dot" aria-hidden="true" />
-            <span>Listening… Click stop when finished, then review before sending.</span>
+            <span>
+              Recording…{" "}
+              <span className="voice-timer">
+                {formatRecordingTime(recordSeconds)} / {formatRecordingTime(MAX_RECORDING_SECONDS)}
+              </span>{" "}
+              — Click stop to transcribe (review before sending).
+            </span>
+          </div>
+        )}
+        {transcribing && (
+          <div className="voice-status" role="status" aria-live="polite">
+            <span className="voice-listening-dot" aria-hidden="true" />
+            <span>Transcribing your voice message…</span>
           </div>
         )}
         {voiceError && (

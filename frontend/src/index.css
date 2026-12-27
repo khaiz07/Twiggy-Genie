@@ -5234,3 +5234,13 @@ input:disabled, select:disabled { opacity: 0.6; cursor: not-allowed; background:
     animation: none;
   }
 }
+.voice-mic-btn.is-transcribing {
+  border-color: #fdba74;
+  background: var(--accent-soft);
+  color: var(--accent-dark);
+  cursor: wait;
+}
+.voice-timer {
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+}
